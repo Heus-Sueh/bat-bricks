@@ -1,34 +1,133 @@
 # bat-bricks
 
-Native **Linux** (`x86-32` / `x86_64`) and **Android** (`arm64-v8a`, Vulkan 1.1+) port of the matching C/C++ decompilation [`wasdhjklxyz/lb1`](https://github.com/wasdhjklxyz/lb1) of ***LEGO Batman: The Videogame* (2008)**.
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![Targets](https://img.shields.io/badge/Targets-Linux%20x86%2F64%20%7C%20Android%20arm64--v8a-brightgreen)](#targets--build-presets)
+[![Upstream Decomp](https://img.shields.io/badge/Upstream-wasdhjklxyz%2Flb1-orange)](https://github.com/wasdhjklxyz/lb1)
+[![Methodology](https://img.shields.io/badge/Standard-rea--research%201%3A1-purple)](https://github.com/akitaonrails/rea-research)
 
-Engineered under the 1:1 anti-drift and oracle-first methodology of [`akitaonrails/rea-research`](https://github.com/akitaonrails/rea-research).
+**`bat-bricks`** is an open-source, clean-room native **Linux** (`x86-32` / `x86_64`) and **Android** (`arm64-v8a`, Vulkan 1.1+) source port of ***LEGO® Batman™: The Videogame* (2008)** built directly on top of the byte-matching C/C++ decompilation [`wasdhjklxyz/lb1`](https://github.com/wasdhjklxyz/lb1).
 
-> **Legal Notice**: This repository contains **zero** copyrighted game code, binaries, or assets. You must supply your own legally obtained Steam PC copy of *LEGO Batman: The Videogame* (`LEGOBatman.exe`, `*.DAT`, `Audio/`, `Movies/`). This project is not affiliated with or endorsed by TT Games, Warner Bros., DC, or the LEGO Group.
+The project follows the strict **1:1 anti-drift** and **oracle-first (`M0 → M5`)** engineering discipline of [`akitaonrails/rea-research`](https://github.com/akitaonrails/rea-research): **zero gameplay, physics, AI, or level logic is rewritten by hand** — all port effort lives exclusively at the deterministic link boundary and OS/graphics/audio/video/input layers.
 
-## Architecture Summary
+> [!IMPORTANT]
+> **Legal & Clean-Room Notice**: This repository contains **zero** copyrighted game code, binaries, or assets. You must provide your own legally purchased **Steam PC** copy of *LEGO Batman: The Videogame* (`LEGOBatman.exe`, `*.DAT`, `Audio/`, `Movies/`). `bat-bricks` is an independent preservation and portability project and is not affiliated with, endorsed by, or sponsored by TT Games, Warner Bros., DC, or the LEGO Group.
 
-- **1:1 Game Logic (`third_party/lb1`)**: Upstream `wasdhjklxyz/lb1` kept read-only — zero LLM rewrites of physics, AI, or gameplay.
-- **Deterministic Link Bridge (`tools/link_bridge.py`)**: Synthesizes missing `.rdata`/`.data`/`.bss` definitions and symbol aliases into `build/generated/` (gitignored) from your verified `orig/LEGOBatman.exe` + `lb1` symbol tables.
-- **64-bit Portability (`src/port/memory/`)**: `NuArena4G` + `NuPtr32<T>` preserve exact 32-bit NuCore struct offsets and `.gsc`/`.ghg` pointer fixups on `x86_64` and Android `arm64-v8a`, while `HandleTable` prevents 64-bit host pointer truncation.
-- **Platform Boundary (`src/port/`)**: `SDL3` (window, Vulkan surface, gamepad, touch, gyro, audio streams), case-insensitive VFS, D3D9→Vulkan (`dxvk-native` + `vkd3d-shader`), and FFmpeg Bink video playback.
+---
 
-## Quick Start
+## Project Status
+
+Current live counters and blockers are tracked in [`docs/STATUS.md`](docs/STATUS.md) and [`docs/QUEUE.md`](docs/QUEUE.md).
+
+| Gate | Milestone | Status | Notes |
+|---|---|---|---|
+| **M0** | Clean-Room Repo, Manifest & Anti-Drift Gates | ✅ `VERIFIED` | `AGENTS.md`, `binary-manifest.json`, `check_no_drift.py`, `verify_assets.py` |
+| **M1** | `lb1` Submodule, Link Bridge & Core Port | ✅ `VERIFIED` | `lb1@f642541a`, `link_bridge.py`, Linux `x86-32` & `x86_64` (4/4 unit tests), Android `arm64-v8a` `libbatbricks.so` |
+| **M2** | Retail Link-Up, `.DAT` Integrity Oracle & Headless Boot | ⏳ `NEXT` | Requires user-supplied `LEGOBatman.exe` + `*.DAT` via `BAT_BRICKS_GAME_DIR` |
+| **M3** | D3D9 → Vulkan 1.1 (`dxvk-native` + `vkd3d-shader`) & 1× Pixel Gate | ⬜ `PENDING` | `pixel_gate.py` verified; awaits `dxvk-native`/`vkd3d-shader` integration & `S-01..S-10` |
+| **M4** | Full 64-bit Port (`x86_64` + Android `arm64-v8a` APK) & 32v64 Lockstep | 🟡 `PARTIAL` | `NuArena`/`NuPtr32` + NDK `libbatbricks.so` green; full game lockstep & APK pending M2–M3 |
+| **M5** | Opt-In Modernizations (`OFF == 1:1` identical) | ⬜ `PENDING` | `PortOptions` config ready; runtime hooks behind A/B switches after M3–M4 |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    LB1["third_party/lb1 (Read-Only)<br/>NuCore · gameapi · batman · libvorbis"] --> MEM["src/port/memory/<br/>NuArena · NuPtr32 · HandleTable"]
+    BRIDGE["tools/link_bridge.py<br/>build/generated/ (gitignored)"] --> MEM
+    MEM --> BOUNDARY["src/port/<br/>Win32 · VFS · SDL3 · Audio · Bink · D3D9→Vulkan"]
+    BOUNDARY --> LIN32["Linux x86-32<br/>Baseline M1–M3"]
+    BOUNDARY --> LIN64["Linux x86_64<br/>SDL3 + FFmpeg"]
+    BOUNDARY --> AND64["Android arm64-v8a<br/>NDK + Vulkan 1.1"]
+```
+
+### Core Components
+
+| Path | Responsibility |
+|---|---|
+| `third_party/lb1/` | Read-only upstream submodule of [`wasdhjklxyz/lb1`](https://github.com/wasdhjklxyz/lb1) (GPL-3.0, 99.23% byte-matched). Never edited by hand. |
+| `tools/link_bridge.py` | Audits `lb1` symbol tables (`tools/symbols/*.tsv`), generates VC8→Clang/GCC prelude, and synthesizes missing `.rdata`/`.data` definitions from a SHA-1-verified `LEGOBatman.exe` into `build/generated/`. |
+| `src/port/memory/` | 32-bit generational `HandleTable` (eliminates 64-bit host pointer truncation) and `NuArena` + `NuPtr32<T>` / `NuVariPtr32` (preserves exact 4-byte NuCore struct offsets and `.gsc`/`.ghg` pointer fixups on `x86_64` and `arm64-v8a`). |
+| `src/port/vfs/` | Case-insensitive Virtual Filesystem normalizing Windows `\` paths and drive prefixes, mounting retail media read-only and writing saves atomically to user storage. |
+| `src/port/win32/` | Exact 32-bit `MSG` / `XINPUT_STATE` ABI layouts, FIFO message queue (`PM_REMOVE`, filters, real `WndProc` dispatch), and gamepad deadzone/Nintendo layout mapping. |
+| `src/port/platform/` | `SDL3` host windowing, Vulkan surface setup, monotonic clock, input translation, and Android JNI bridge (`android_jni.cpp`). |
+| `src/port/audio/` | DirectSound 8 circular secondary buffer shim (`Lock`/`Unlock`, dB attenuation) feeding `SDL_AudioStream` alongside `libogg`/`libvorbis`. |
+| `src/port/video/` | Native Bink (`.BIK`) video decoder via FFmpeg (`libavformat`/`libavcodec`/`libswscale`), replacing proprietary `binkw32.dll`. |
+| `src/port/graphics/` | Graphics abstraction targeting `dxvk-native` (D3D9 → Vulkan 1.1) + `vkd3d-shader` (runtime HLSL SM1–3, replacing `d3dx9_35.dll`) and `1×` PPM P6 frame capture. |
+| `src/port/config/` | `PortOptions` A/B switches for M5 QoL features (resolution scale, Hor+ widescreen, touch overlay, gyro aim, Nintendo layout, FPS counter, skip cutscenes) — all **OFF by default for 1:1 parity**. |
+| `android/` | Gradle + CMake + Android NDK project targeting `arm64-v8a` (API 26+, Vulkan 1.1+). |
+
+---
+
+## Required Game Files
+
+Only the **Steam PC release** (`LEGOBatman.exe`, 2025-07-04 unpacked re-link, Steam App `21000`) pinned in [`docs/binary-manifest.json`](docs/binary-manifest.json) is supported:
+
+- `LEGOBatman.exe` — SHA-1 `ed6c37c5b896c0b91d90ebeebfe770c9a9630d32`
+- `GAME.DAT`, `HERO1.DAT`, `HERO2.DAT`, `HERO3.DAT`, `VILLAIN1.DAT`, `VILLAIN2.DAT`, `VILLAIN3.DAT`
+- `Audio/` and `Movies/`
+
+> Proprietary Windows DLLs (`binkw32.dll`, `d3dx9_35.dll`, `GameExplorerHelper.dll`) are **not** required.
+
+---
+
+## Getting Started
+
+### Prerequisites
+
+- **Linux**: `git`, `cmake >= 3.22`, `ninja`, `clang` / `clang++` (with `-m32` multilib for the 32-bit baseline), `python3`, `SDL3`, `FFmpeg` (`libavformat`, `libavcodec`, `libswscale`, `libavutil`), `Vulkan` headers.
+- **Android**: Android SDK + NDK (`r28+` / `r30+`), JDK 17+, Gradle.
+
+### Clone
 
 ```bash
-# 1. Verify anti-drift gates, symbol audit, Linux 32-bit/64-bit builds & unit tests
+git clone --recurse-submodules https://github.com/Heus-Sueh/bat-bricks.git
+cd bat-bricks
+```
+
+### Targets & Build Presets
+
+```bash
+# Run full verification gate:
+# lb1 symbol audit + Linux x86-32 build/tests + Linux x86_64 build/tests
+# + Android arm64-v8a NDK cross-compile + oracle checks + check_no_drift.py
 make check
 
-# 2. Verify your retail Steam game files (read-only)
-BAT_BRICKS_GAME_DIR=/path/to/LEGOBatman make verify
-
-# 3. Generate deterministic link bridge (into build/generated/, gitignored)
-BAT_BRICKS_GAME_DIR=/path/to/LEGOBatman make gen
-
-# 4. Cross-compile native Android arm64-v8a port library
-make build-android-native
+# Individual targets
+make audit                 # Inspect third_party/lb1 linkability counters & emit compat prelude
+make test-linux32          # Build & test Linux x86-32 baseline (-m32)
+make test-linux64          # Build & test Linux x86_64 (SDL3 + FFmpeg)
+make build-android-native  # Cross-compile libbatbricks.so for Android arm64-v8a
 ```
+
+### Verify Retail Files & Generate Link Bridge
+
+```bash
+# Point to your legally owned Steam install directory (read-only)
+export BAT_BRICKS_GAME_DIR="/path/to/LEGO Batman"
+
+make verify   # Verifies SHA-1 & required .DAT/Audio/Movies against docs/binary-manifest.json
+make gen      # Generates build/generated/ link bridge artifacts (gitignored)
+```
+
+---
+
+## Anti-Drift & Verification Gates
+
+Every milestone change must pass `make check`:
+
+1. **`tools/check_no_drift.py`**: blocks wall-clock/host-RNG injection in simulation code, OS `#ifdef` leaks outside `src/port/`, raw 64→32-bit pointer truncation casts, and tautological differential tests — printing the active `[NORTH STAR]` item from [`docs/QUEUE.md`](docs/QUEUE.md).
+2. **`tests/unit/`**: validates `HandleTable`, `NuArena`/`NuPtr32`, case-insensitive VFS, Win32 `MessageQueue`, XInput deadzones/remapping, DirectSound circular buffers, and `PortOptions` on both 32-bit and 64-bit architectures.
+3. **`tests/differential/` & `tools/oracle/`**: verifies manifest pinning and Recipe 4 `1×` reference pixel diffing (`pixel_gate.py`, `max_delta <= 1`, `pct_bad <= 0.05%`).
+
+---
+
+## Acknowledgements
+
+- [**`wasdhjklxyz/lb1`**](https://github.com/wasdhjklxyz/lb1) — matching PC decompilation of *LEGO Batman: The Videogame*.
+- [**`opensagadev/saga`**](https://github.com/opensagadev/saga) & [**`saga-pc`**](https://github.com/opensagadev/saga-pc) — pioneering NuCore decompilation and cross-platform reference work.
+- [**`akitaonrails/rea-research`**](https://github.com/akitaonrails/rea-research) — 1:1 reverse-engineering, anti-drift, and oracle-first porting methodology.
 
 ## License
 
-Distributed under the **GNU General Public License v3.0** (see [LICENSE](LICENSE)), matching upstream `wasdhjklxyz/lb1`.
+`bat-bricks` is licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE) for details.
