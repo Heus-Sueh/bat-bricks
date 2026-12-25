@@ -1,3 +1,3 @@
-[submodule "thirdparty/pcrecomp"]
-	path = thirdparty/pcrecomp
-	url = https://github.com/sp00nznet/pcrecomp.git
+[submodule "third_party/lb1"]
+	path = third_party/lb1
+	url = https://github.com/wasdhjklxyz/lb1.git

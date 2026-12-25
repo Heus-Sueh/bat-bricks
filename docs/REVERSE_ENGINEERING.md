@@ -1,0 +1,31 @@
+# `bat-bricks` — Reverse Engineering & Evidence Register
+
+Maintained per `recomp-research` and `rea-research` standards. Every claim must carry a confidence level (`Confirmed`, `Probable`, `Suspected`, `Ruled Out`) and exact tool/evidence provenance.
+
+## Binary Identity (`Confirmed`)
+
+| Field | Value | Provenance |
+|---|---|---|
+| Binary | `LEGOBatman.exe` (Steam app `21000`, build `19129138`, 2025-07-04 re-link) | `wasdhjklxyz/lb1/docs/recon.md`, `.recomp.json` |
+| SHA-1 | `ed6c37c5b896c0b91d90ebeebfe770c9a9630d32` | `wasdhjklxyz/lb1/.recomp.json` |
+| Image Base / Entry | `0x00400000` / `0x0073d6d3` (GUI 4.0, relocs stripped) | `wasdhjklxyz/lb1/docs/recon.md` |
+| Toolchain | Visual C++ 2005 SP1 (VC8 `14.00.50727.762`), `/MT`, no LTCG, x87 FP | `wasdhjklxyz/lb1/docs/recon.md` |
+| Sections | `.text` `0x401000` (4.3 MB), `.rdata` `0x850000` (930 KB), `.data`/`.bss` `0x934000` (34 MB virtual) | `wasdhjklxyz/lb1/docs/recon.md` |
+
+## Platform & External API Boundaries (`Confirmed`)
+
+| Subsystem | Original Dependency | `bat-bricks` Replacement | Provenance |
+|---|---|---|---|
+| Window / OS / Input | Win32 (`user32`, `kernel32`, `winmm`), `dinput8`, `XINPUT1_3` | `SDL3` + `src/port/win32/` + `HandleTable` | `lb1/src/batman/pc/windows.cpp`, `recon.md` |
+| Graphics / Shaders | `d3d9`, `d3dx9_35` (`D3DXCompileShader` SM1–3 embedded HLSL) | `dxvk-native` (D3D9→Vulkan 1.1) + `vkd3d-shader` | `lb1/src/batman/pc/d3dCore.cpp`, `recon.md` |
+| Audio | `dsound` (`DirectSoundCreate8`) + static `libvorbis` 1.2.0 / `libogg` | `SDL_AudioStream` + `libogg`/`libvorbis` | `lb1/src/batman/pc/nusound.cpp`, `lb1/src/lib/` |
+| Video | `binkw32.dll` (17 dynamic imports, `NuFmvStreamPCBink`) | FFmpeg `libavcodec` Bink decoder | `lb1/docs/recon.md`, `lb1/src/nu2api/nucore/pc/nuvideo_pc.cpp` |
+| Archives / VFS | `CreateFileA` / `NuDatOpenEx` (`MkDat V3.26`, `*.DAT`) | Case-insensitive VFS (`src/port/vfs/`) | `lb1/docs/recon.md`, `lb1/src/nu2api/nucore/pc/nufile_pc.cpp` |
+
+## Known Upstream Linkability Gaps (`Confirmed`)
+- Source: `wasdhjklxyz/lb1` Issue `#468` & `tools/symbols/link.tsv` (measured automatically by `tools/link_bridge.py --audit`).
+- 32-bit pointer assumptions: `VARIPTR` (`union { void*; unsigned int addr; }`) in `nu2api/nucore/common.h` and `pad_0xNN` offsets across 183 duplicated struct definitions (`lb1#55`).
+
+## Ruled Out / Negative Findings
+- **Android `armeabi-v7a` only**: `Ruled Out` — modern ARM64 Android devices (Snapdragon 8 Gen 3+, Tensor G4+, Android 14–16) dropped 32-bit execution; Android must target `arm64-v8a`.
+- **Hand-rewriting game logic from disassembly prose**: `Ruled Out` — violates `rea-research` Gate 0 and causes guaranteed behavioral drift (`rea-research/docs/03-postmortem-why-llms-drift.md`).

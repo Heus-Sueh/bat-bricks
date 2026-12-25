@@ -1,0 +1,43 @@
+# bat-bricks canonical build & verification gates (rea-research)
+
+PYTHON ?= python3
+GAME_DIR ?= $(or $(BAT_BRICKS_GAME_DIR),orig)
+ANDROID_NDK_HOME ?= $(shell ls -d $(HOME)/Android/Sdk/ndk/* 2>/dev/null | sort -Vr | head -n 1)
+
+.PHONY: all verify audit gen build-linux32 build-linux64 build-android-native test-linux32 test-linux64 check clean
+
+all: check
+
+verify:
+	$(PYTHON) tools/verify_assets.py --manifest docs/binary-manifest.json --game-dir "$(GAME_DIR)"
+
+audit:
+	$(PYTHON) tools/link_bridge.py --audit --generate-prelude
+
+gen: verify
+	$(PYTHON) tools/link_bridge.py --generate --exe "$(GAME_DIR)/LEGOBatman.exe" --out-dir build/generated
+
+build-linux32:
+	cmake --preset linux-x86-release
+	cmake --build --preset linux-x86-release
+
+build-linux64:
+	cmake --preset linux-x86_64-release
+	cmake --build --preset linux-x86_64-release
+
+build-android-native:
+	ANDROID_NDK_HOME="$(ANDROID_NDK_HOME)" cmake --preset android-arm64-release
+	cmake --build --preset android-arm64-release
+
+test-linux32: build-linux32
+	ctest --preset linux-x86-release
+
+test-linux64: build-linux64
+	ctest --preset linux-x86_64-release
+
+check: audit test-linux32 test-linux64 build-android-native
+	$(PYTHON) tests/differential/test_oracle_manifest.py
+	$(PYTHON) tools/check_no_drift.py --sim-dir src --diff-test-dir tests/differential --queue docs/QUEUE.md
+
+clean:
+	rm -rf build/

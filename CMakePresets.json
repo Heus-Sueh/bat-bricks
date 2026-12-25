@@ -2,56 +2,80 @@
   "version": 6,
   "cmakeMinimumRequired": {
     "major": 3,
-    "minor": 25,
+    "minor": 22,
     "patch": 0
   },
   "configurePresets": [
     {
-      "name": "linux-amd64-release",
-      "displayName": "Linux x86_64 Release (RelWithDebInfo)",
+      "name": "linux-x86-release",
+      "displayName": "Linux x86-32 Baseline (-m32)",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "binaryDir": "${sourceDir}/build/linux-x86-release",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_CXX_STANDARD": "23",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_C_FLAGS": "-m32",
+        "CMAKE_CXX_FLAGS": "-m32",
+        "CMAKE_EXE_LINKER_FLAGS": "-m32",
+        "BAT_BRICKS_ENABLE_SDL3": "OFF",
+        "BAT_BRICKS_ENABLE_FFMPEG": "OFF"
       }
     },
     {
-      "name": "linux-amd64-debug",
-      "displayName": "Linux x86_64 Debug",
+      "name": "linux-x86_64-release",
+      "displayName": "Linux x86_64 Native (SDL3 + FFmpeg)",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "binaryDir": "${sourceDir}/build/linux-x86_64-release",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_CXX_STANDARD": "23",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "BAT_BRICKS_ENABLE_SDL3": "ON",
+        "BAT_BRICKS_ENABLE_FFMPEG": "ON"
       }
     },
     {
-      "name": "win-amd64-release",
-      "displayName": "Windows x86_64 Release (RelWithDebInfo)",
+      "name": "android-arm64-release",
+      "displayName": "Android arm64-v8a (NDK, Vulkan 1.1+)",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "binaryDir": "${sourceDir}/build/android-arm64-release",
+      "toolchainFile": "$env{ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CMAKE_CXX_STANDARD": "23",
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+        "CMAKE_BUILD_TYPE": "Release",
+        "ANDROID_ABI": "arm64-v8a",
+        "ANDROID_PLATFORM": "android-26",
+        "ANDROID_STL": "c++_shared",
+        "BAT_BRICKS_BUILD_TESTS": "OFF",
+        "BAT_BRICKS_ENABLE_SDL3": "OFF",
+        "BAT_BRICKS_ENABLE_FFMPEG": "OFF"
       }
     }
   ],
   "buildPresets": [
     {
-      "name": "linux-amd64-release",
-      "configurePreset": "linux-amd64-release"
+      "name": "linux-x86-release",
+      "configurePreset": "linux-x86-release"
     },
     {
-      "name": "linux-amd64-debug",
-      "configurePreset": "linux-amd64-debug"
+      "name": "linux-x86_64-release",
+      "configurePreset": "linux-x86_64-release"
     },
     {
-      "name": "win-amd64-release",
-      "configurePreset": "win-amd64-release"
+      "name": "android-arm64-release",
+      "configurePreset": "android-arm64-release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "linux-x86-release",
+      "configurePreset": "linux-x86-release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "linux-x86_64-release",
+      "configurePreset": "linux-x86_64-release",
+      "output": { "outputOnFailure": true }
     }
   ]
 }
