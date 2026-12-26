@@ -18,6 +18,8 @@ The project follows the strict **1:1 anti-drift** and **oracle-first (`M0 → M5
 
 Current live counters and blockers are tracked in [`docs/STATUS.md`](docs/STATUS.md) and [`docs/QUEUE.md`](docs/QUEUE.md).
 
+This project is not yet a complete or fully playable port. Linux live rendering has been demonstrated through the opening sequence, but that does not establish full gameplay, platform, or visual parity. See [`TODO.md`](TODO.md) for the known work summary and [`CONTRIBUTING.md`](CONTRIBUTING.md) for contribution requirements.
+
 | Gate | Milestone | Status | Notes |
 |---|---|---|---|
 | **M0** | Clean-Room Repo, Manifest & Anti-Drift Gates | ✅ `VERIFIED` | `AGENTS.md`, `binary-manifest.json`, `check_no_drift.py`, `verify_assets.py` |

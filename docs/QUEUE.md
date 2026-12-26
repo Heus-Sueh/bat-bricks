@@ -25,3 +25,4 @@ Work strictly top-to-bottom. Each item must have a concrete, automated verificat
 
 ## M5 — Opt-In Modernizations (`OFF == 1:1`)
 - [ ] Wire resolution scaling, Hor+ widescreen, on-screen touch overlay, Nintendo button layout, FPS counter, and skip cutscenes behind `PortOptions` A/B switches.
+- [ ] Research and document an Enhanced Rendering Framework in `docs/ERF_DESIGN.md`: audit NuCore rendering and extension points; compare rendering backends; assess temporal, lighting, geometry, and post-processing techniques; propose configuration, performance budgets, validation, risks, and an incremental roadmap. **Research only**: do not implement rendering features or modify `third_party/lb1/` — **Gate**: each deliverable in the design brief has evidence or is explicitly marked unknown, with no unsupported compatibility or benchmark claims.
