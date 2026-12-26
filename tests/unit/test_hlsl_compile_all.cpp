@@ -146,14 +146,41 @@ int main() {
     assert(samp != nullptr && samp->register_set == 3);
   }
 
-  // 3. Negative control: syntax error MUST fail cleanly
+  // 3. Legacy D3D9 uber-shader constructs (half* types + global FX string metadata)
+  {
+    constexpr const char kLegacyUberPs[] = R"(
+string shader_category = "Material";
+string shader_name = "UberLegacy";
+sampler2D diffuseSampler;
+half4 tintColour;
+half3 rimDir;
+struct VertexOutput {
+  half2 uv0 : TEXCOORD0;
+  half3 normal : TEXCOORD1;
+};
+half4 fragmentProgram(VertexOutput vout) : COLOR0 {
+  half4 t = tex2D(diffuseSampler, vout.uv0);
+  half rim = saturate(dot(normalize(vout.normal), rimDir));
+  return t * tintColour + half4(rim, rim, rim, 0.0h);
+}
+)";
+    auto r = CompileHlslToD3d9Bytecode(kLegacyUberPs, "fragmentProgram", "ps_3_0", 0x200u);
+    assert(r.ok);
+    assert(ValidateD3d9BytecodeViaVkd3d(r.bytecode.data(), r.bytecode.size()));
+    const auto *tint = FindConst(r.constants, "tintColour");
+    const auto *rim = FindConst(r.constants, "rimDir");
+    const auto *samp = FindConst(r.constants, "diffuseSampler");
+    assert(tint != nullptr && rim != nullptr && samp != nullptr);
+  }
+
+  // 4. Negative control: syntax error MUST fail cleanly
   {
     auto bad = CompileHlslToD3d9Bytecode("float4 main() : COLOR0 { return undeclared_var; }", "main", "ps_2_0");
     assert(!bad.ok);
     assert(bad.bytecode.empty());
   }
 
-  std::printf("PASS: test_hlsl_compile_all (%.*s, 9/9 SM1-3 shaders + CTAB reflection + negative control)\n",
+  std::printf("PASS: test_hlsl_compile_all (%.*s, 10/10 SM1-3 + legacy half/FX shaders + CTAB reflection + negative control)\n",
               static_cast<int>(ver.size()), ver.data());
   return 0;
 }

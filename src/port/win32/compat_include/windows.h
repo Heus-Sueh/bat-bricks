@@ -9,6 +9,11 @@
 extern "C" {
 #endif
 
+#ifndef _WIN32
+#  ifndef __stdcall
+#    define __stdcall
+#  endif
+#endif
 #ifndef WINAPI
 #  define WINAPI __stdcall
 #endif

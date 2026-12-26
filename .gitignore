@@ -44,6 +44,10 @@ android/app/.cxx/
 *.keystore
 *.jks
 
+# === RUNTIME / SAVES / LOGS ===
+saves/
+*_d3d9.log
+
 # === TOOLING / IDE / PYTHON ===
 __pycache__/
 *.py[cod]

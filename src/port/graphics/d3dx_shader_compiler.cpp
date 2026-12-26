@@ -30,6 +30,102 @@ bool ReadCStringSafe(const uint8_t *base, size_t size, uint32_t offset, std::str
   return true;
 }
 
+bool IsIdentChar(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+// D3DX9 SM1-3 compatibility pass for vkd3d-shader 2.2:
+//  1. Map legacy `half`, `half[1-4]`, `half[1-4]x[1-4]` type tokens -> `float*` (identical 32-bit
+//     registers in D3D9 SM1-3; vkd3d-shader 2.2 rejects `half` on globals with E5002).
+//  2. Strip global FX-style metadata declarations `string <name> = "...";` (e.g. `string description
+//     = "Uber Shader v2.0";`) which trigger E5000 in vkd3d-shader 2.2's constant evaluator.
+std::string NormalizeLegacyD3d9Hlsl(std::string_view src) {
+  std::string out;
+  out.reserve(src.size() + 32u);
+  const size_t n = src.size();
+  size_t i = 0;
+  bool at_line_start = true;
+  while (i < n) {
+    const char c = src[i];
+    // Preserve line comments verbatim.
+    if (c == '/' && i + 1 < n && src[i + 1] == '/') {
+      while (i < n && src[i] != '\n') out.push_back(src[i++]);
+      continue;
+    }
+    // Preserve block comments verbatim.
+    if (c == '/' && i + 1 < n && src[i + 1] == '*') {
+      out.push_back(src[i++]);
+      out.push_back(src[i++]);
+      while (i < n) {
+        if (src[i] == '*' && i + 1 < n && src[i + 1] == '/') {
+          out.push_back(src[i++]);
+          out.push_back(src[i++]);
+          break;
+        }
+        out.push_back(src[i++]);
+      }
+      continue;
+    }
+    // Preserve string literals verbatim.
+    if (c == '"') {
+      at_line_start = false;
+      out.push_back(src[i++]);
+      while (i < n) {
+        if (src[i] == '\\' && i + 1 < n) {
+          out.push_back(src[i++]);
+          out.push_back(src[i++]);
+          continue;
+        }
+        const char sc = src[i++];
+        out.push_back(sc);
+        if (sc == '"') break;
+      }
+      continue;
+    }
+    // Strip top-level `string <ident> = "...";` metadata lines.
+    if (at_line_start && (c == ' ' || c == '\t')) {
+      out.push_back(src[i++]);
+      continue;
+    }
+    if (at_line_start && i + 7 <= n && src.substr(i, 6) == "string" &&
+        (src[i + 6] == ' ' || src[i + 6] == '\t')) {
+      size_t j = i + 6;
+      while (j < n && src[j] != '\n' && src[j] != ';') ++j;
+      if (j < n && src[j] == ';') {
+        out.append("/* stripped metadata string */");
+        i = j + 1;
+        at_line_start = false;
+        continue;
+      }
+    }
+    if (c == '\n') {
+      at_line_start = true;
+      out.push_back(src[i++]);
+      continue;
+    }
+    if (c != '\r') at_line_start = false;
+
+    // Replace identifier `half`, `half[1-4]`, `half[1-4]x[1-4]` with `float...`.
+    if (c == 'h' && (i == 0 || !IsIdentChar(src[i - 1])) && i + 4 <= n && src.substr(i, 4) == "half") {
+      size_t end = i + 4;
+      if (end < n && src[end] >= '1' && src[end] <= '4') {
+        ++end;
+        if (end + 1 < n && src[end] == 'x' && src[end + 1] >= '1' && src[end + 1] <= '4') {
+          end += 2;
+        }
+      }
+      if (end == n || !IsIdentChar(src[end])) {
+        out.append("float");
+        out.append(src.substr(i + 4, end - (i + 4)));
+        i = end;
+        continue;
+      }
+    }
+    out.push_back(src[i++]);
+  }
+  return out;
+}
+
 } // namespace
 
 std::string_view GetShaderCompilerVersion() {
@@ -191,11 +287,13 @@ HlslCompileResult CompileHlslToD3d9Bytecode(std::string_view source,
   hlsl_info.entry_point = entry_str.c_str();
   hlsl_info.profile = profile_str.c_str();
 
+  const std::string normalized_src = NormalizeLegacyD3d9Hlsl(source);
+
   vkd3d_shader_compile_info compile_info{};
   compile_info.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO;
   compile_info.next = &hlsl_info;
-  compile_info.source.code = source.data();
-  compile_info.source.size = source.size();
+  compile_info.source.code = normalized_src.data();
+  compile_info.source.size = normalized_src.size();
   compile_info.source_type = VKD3D_SHADER_SOURCE_HLSL;
   compile_info.target_type = VKD3D_SHADER_TARGET_D3D_BYTECODE;
   compile_info.options = options.data();

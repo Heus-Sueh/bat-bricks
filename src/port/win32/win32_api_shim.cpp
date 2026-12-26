@@ -1,4 +1,5 @@
 #include "port/graphics/d3dx_shader_compiler.hpp"
+#include "port/win32/d3d9_dxvk_proxy.hpp"
 #include "port/win32/win32_api_shim.hpp"
 
 #include "port/memory/handle_table.hpp"
@@ -15,16 +16,22 @@
 #include <cstring>
 #include <ctime>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <filesystem>
 #include <mutex>
 #include <pthread.h>
 #include <string>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
+
+#if defined(__linux__)
+#include <xcb/xcb.h>
+#endif
 
 namespace batbricks::win32 {
 namespace {
@@ -32,6 +39,91 @@ namespace {
 ShimRuntimeConfig g_cfg{};
 memory::HandleTable g_handles;
 MessageQueue g_msg_queue;
+
+// Exact ABI layout of third_party/dxvk/include/native/wsi/native_xcb.h
+struct DxvkXcbWindow {
+  void *connection = nullptr;
+  uint32_t window = 0;
+  uint32_t width = 800;
+  uint32_t height = 600;
+  uint32_t minimized = 0;
+};
+
+#if defined(__linux__)
+struct XcbApi {
+  void *lib = nullptr;
+  xcb_connection_t *(*connect)(const char *, int *) = nullptr;
+  void (*disconnect)(xcb_connection_t *) = nullptr;
+  int (*connection_has_error)(xcb_connection_t *) = nullptr;
+  const xcb_setup_t *(*get_setup)(xcb_connection_t *) = nullptr;
+  xcb_screen_iterator_t (*setup_roots_iterator)(const xcb_setup_t *) = nullptr;
+  uint32_t (*generate_id)(xcb_connection_t *) = nullptr;
+  xcb_void_cookie_t (*create_window)(xcb_connection_t *, uint8_t, xcb_window_t, xcb_window_t,
+                                     int16_t, int16_t, uint16_t, uint16_t, uint16_t, uint16_t,
+                                     xcb_visualid_t, uint32_t, const void *) = nullptr;
+  xcb_void_cookie_t (*change_property)(xcb_connection_t *, uint8_t, xcb_window_t, xcb_atom_t,
+                                       xcb_atom_t, uint8_t, uint32_t, const void *) = nullptr;
+  xcb_void_cookie_t (*map_window)(xcb_connection_t *, xcb_window_t) = nullptr;
+  xcb_void_cookie_t (*configure_window)(xcb_connection_t *, xcb_window_t, uint16_t, const void *) = nullptr;
+  xcb_void_cookie_t (*destroy_window)(xcb_connection_t *, xcb_window_t) = nullptr;
+  int (*flush)(xcb_connection_t *) = nullptr;
+  xcb_generic_event_t *(*poll_for_event)(xcb_connection_t *) = nullptr;
+  bool loaded = false;
+  bool Load() {
+    if (loaded) return lib != nullptr;
+    loaded = true;
+    lib = dlopen("libxcb.so.1", RTLD_LAZY | RTLD_LOCAL);
+    if (!lib) return false;
+    connect = reinterpret_cast<decltype(connect)>(dlsym(lib, "xcb_connect"));
+    disconnect = reinterpret_cast<decltype(disconnect)>(dlsym(lib, "xcb_disconnect"));
+    connection_has_error = reinterpret_cast<decltype(connection_has_error)>(dlsym(lib, "xcb_connection_has_error"));
+    get_setup = reinterpret_cast<decltype(get_setup)>(dlsym(lib, "xcb_get_setup"));
+    setup_roots_iterator = reinterpret_cast<decltype(setup_roots_iterator)>(dlsym(lib, "xcb_setup_roots_iterator"));
+    generate_id = reinterpret_cast<decltype(generate_id)>(dlsym(lib, "xcb_generate_id"));
+    create_window = reinterpret_cast<decltype(create_window)>(dlsym(lib, "xcb_create_window"));
+    change_property = reinterpret_cast<decltype(change_property)>(dlsym(lib, "xcb_change_property"));
+    map_window = reinterpret_cast<decltype(map_window)>(dlsym(lib, "xcb_map_window"));
+    configure_window = reinterpret_cast<decltype(configure_window)>(dlsym(lib, "xcb_configure_window"));
+    destroy_window = reinterpret_cast<decltype(destroy_window)>(dlsym(lib, "xcb_destroy_window"));
+    flush = reinterpret_cast<decltype(flush)>(dlsym(lib, "xcb_flush"));
+    poll_for_event = reinterpret_cast<decltype(poll_for_event)>(dlsym(lib, "xcb_poll_for_event"));
+    if (!connect || !get_setup || !setup_roots_iterator || !generate_id || !create_window || !map_window || !flush) {
+      dlclose(lib);
+      lib = nullptr;
+      return false;
+    }
+    return true;
+  }
+};
+XcbApi g_xcb;
+#endif
+
+DxvkXcbWindow *g_primary_window = nullptr;
+void *g_dxvk_d3d9_lib = nullptr;
+
+void PumpNativeWindowEvents() {
+#if defined(__linux__)
+  if (!g_primary_window || !g_primary_window->connection || !g_xcb.poll_for_event) return;
+  auto *conn = static_cast<xcb_connection_t *>(g_primary_window->connection);
+  while (xcb_generic_event_t *ev = g_xcb.poll_for_event(conn)) {
+    const uint8_t type = ev->response_type & 0x7fu;
+    if (type == XCB_CONFIGURE_NOTIFY) {
+      auto *cfg = reinterpret_cast<xcb_configure_notify_event_t *>(ev);
+      if (cfg->width > 0 && cfg->height > 0) {
+        g_primary_window->width = cfg->width;
+        g_primary_window->height = cfg->height;
+      }
+    } else if (type == XCB_DESTROY_NOTIFY) {
+      GuestMsg gm{};
+      gm.message = wm::kQuit;
+      gm.wparam = 0;
+      g_msg_queue.Post(gm);
+    }
+    std::free(ev);
+  }
+#endif
+}
+
 thread_local DWORD g_last_error = ERROR_SUCCESS;
 std::atomic<uint64_t> g_trap_count{0};
 std::mutex g_log_mu;
@@ -159,6 +251,45 @@ void ShutdownWin32Shim() {
 }
 
 uint64_t UnresolvedTrapCount() { return g_trap_count.load(); }
+
+bool InstallPeTextTrampolines(uint32_t text_va, uint32_t text_size, const PeTextTrampoline *entries, size_t count) {
+  if (sizeof(void *) != 4u || text_va == 0u || text_size == 0u || entries == nullptr) {
+    return false;
+  }
+  const uintptr_t map_addr = static_cast<uintptr_t>(text_va) & ~uintptr_t(0xfffu);
+  size_t map_len = ((static_cast<size_t>(text_va) - map_addr) + text_size + 0xfffu) & ~size_t(0xfffu);
+  // Stop cleanly before the ELF header/orig .rdata page at 0x0084f000 so MAP_FIXED_NOREPLACE succeeds.
+  constexpr uintptr_t kOrigTextCeiling = 0x0084f000u;
+  if (map_addr < kOrigTextCeiling && map_addr + map_len > kOrigTextCeiling) {
+    map_len = kOrigTextCeiling - map_addr;
+  }
+  void *mapped = mmap(reinterpret_cast<void *>(map_addr), map_len, PROT_READ | PROT_WRITE | PROT_EXEC,
+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+  if (mapped == MAP_FAILED) {
+    std::fprintf(stderr, "[bat-bricks] WARN: mmap PE .text trampoline arena @ 0x%08x (%zu B) failed: %s\n",
+                 text_va, map_len, std::strerror(errno));
+    return false;
+  }
+  // Fill with INT3 (0xCC) so any unmapped PE .text indirect jump traps immediately.
+  std::memset(mapped, 0xCC, map_len);
+  size_t installed = 0;
+  for (size_t i = 0; i < count; ++i) {
+    const uintptr_t src = static_cast<uintptr_t>(entries[i].pe_va);
+    const uintptr_t dst = reinterpret_cast<uintptr_t>(entries[i].elf_fn);
+    if (src < map_addr || src + 5u > map_addr + map_len || dst == 0u) {
+      continue;
+    }
+    auto *patch = reinterpret_cast<uint8_t *>(src);
+    const int32_t rel = static_cast<int32_t>(dst - (src + 5u));
+    patch[0] = 0xE9u; // JMP rel32
+    std::memcpy(patch + 1, &rel, 4);
+    ++installed;
+  }
+  mprotect(mapped, map_len, PROT_READ | PROT_EXEC);
+  std::fprintf(stderr, "[bat-bricks] Installed %zu/%zu PE .text trampolines @ 0x%08x..0x%08x\n",
+               installed, count, text_va, text_va + text_size);
+  return true;
+}
 
 } // namespace batbricks::win32
 
@@ -783,6 +914,7 @@ int WINAPI MessageBoxA(HWND /*hwnd*/, LPCSTR text, LPCSTR caption, UINT /*type*/
 }
 
 BOOL WINAPI PeekMessageA(LPMSG msg, HWND hwnd, UINT min_f, UINT max_f, UINT remove_f) {
+  PumpNativeWindowEvents();
   GuestMsg gm{};
   if (!g_msg_queue.Peek(gm, HandleToId(hwnd), min_f, max_f, remove_f)) return FALSE;
   if (msg != nullptr) {
@@ -826,20 +958,59 @@ void WINAPI PostQuitMessage(int code) {
   g_msg_queue.Post(gm);
 }
 LRESULT WINAPI DefWindowProcA(HWND /*hwnd*/, UINT /*msg*/, WPARAM /*wp*/, LPARAM /*lp*/) { return 0; }
-BOOL WINAPI DestroyWindow(HWND /*hwnd*/) { return TRUE; }
+BOOL WINAPI DestroyWindow(HWND hwnd) {
+#if defined(__linux__)
+  if (g_primary_window && hwnd == reinterpret_cast<HWND>(g_primary_window)) {
+    if (g_primary_window->connection && g_xcb.destroy_window && g_xcb.disconnect) {
+      auto *conn = static_cast<xcb_connection_t *>(g_primary_window->connection);
+      g_xcb.destroy_window(conn, g_primary_window->window);
+      g_xcb.flush(conn);
+      g_xcb.disconnect(conn);
+    }
+    delete g_primary_window;
+    g_primary_window = nullptr;
+  }
+#else
+  (void)hwnd;
+#endif
+  return TRUE;
+}
 BOOL WINAPI ShowWindow(HWND /*hwnd*/, int /*cmd*/) { return TRUE; }
 BOOL WINAPI UpdateWindow(HWND /*hwnd*/) { return TRUE; }
 BOOL WINAPI SetForegroundWindow(HWND /*hwnd*/) { return TRUE; }
-BOOL WINAPI GetClientRect(HWND /*hwnd*/, LPRECT rc) {
-  if (rc) { rc->left = 0; rc->top = 0; rc->right = 800; rc->bottom = 600; }
+BOOL WINAPI GetClientRect(HWND hwnd, LPRECT rc) {
+  if (rc) {
+    uint32_t w = 800, h = 600;
+    if (g_primary_window && (hwnd == nullptr || hwnd == reinterpret_cast<HWND>(g_primary_window))) {
+      w = g_primary_window->width;
+      h = g_primary_window->height;
+    }
+    rc->left = 0; rc->top = 0; rc->right = static_cast<LONG>(w); rc->bottom = static_cast<LONG>(h);
+  }
   return TRUE;
 }
 BOOL WINAPI GetWindowRect(HWND hwnd, LPRECT rc) { return GetClientRect(hwnd, rc); }
 LONG WINAPI GetWindowLongA(HWND /*hwnd*/, int /*idx*/) { return 0; }
 LONG WINAPI SetWindowLongA(HWND /*hwnd*/, int /*idx*/, LONG /*val*/) { return 0; }
-BOOL WINAPI SetWindowPos(HWND /*hwnd*/, HWND /*after*/, int /*x*/, int /*y*/, int /*cx*/, int /*cy*/, UINT /*flags*/) { return TRUE; }
+BOOL WINAPI SetWindowPos(HWND hwnd, HWND /*after*/, int /*x*/, int /*y*/, int cx, int cy, UINT /*flags*/) {
+  if (g_primary_window && hwnd == reinterpret_cast<HWND>(g_primary_window) && cx > 0 && cy > 0) {
+    g_primary_window->width = static_cast<uint32_t>(cx);
+    g_primary_window->height = static_cast<uint32_t>(cy);
+#if defined(__linux__)
+    if (g_primary_window->connection && g_xcb.configure_window) {
+      uint32_t vals[2] = {g_primary_window->width, g_primary_window->height};
+      g_xcb.configure_window(static_cast<xcb_connection_t *>(g_primary_window->connection), g_primary_window->window,
+                             XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, vals);
+      g_xcb.flush(static_cast<xcb_connection_t *>(g_primary_window->connection));
+    }
+#endif
+  }
+  return TRUE;
+}
 BOOL WINAPI AdjustWindowRect(LPRECT /*rc*/, DWORD /*style*/, BOOL /*menu*/) { return TRUE; }
-BOOL WINAPI MoveWindow(HWND /*hwnd*/, int /*x*/, int /*y*/, int /*w*/, int /*h*/, BOOL /*repaint*/) { return TRUE; }
+BOOL WINAPI MoveWindow(HWND hwnd, int x, int y, int w, int h, BOOL /*repaint*/) {
+  return SetWindowPos(hwnd, nullptr, x, y, w, h, 0);
+}
 int WINAPI GetSystemMetrics(int idx) {
   if (idx == 0) return 1280;
   if (idx == 1) return 720;
@@ -852,16 +1023,53 @@ HCURSOR WINAPI LoadCursorA(HINSTANCE /*inst*/, LPCSTR /*name*/) { return reinter
 HICON WINAPI LoadIconA(HINSTANCE /*inst*/, LPCSTR /*name*/) { return reinterpret_cast<HICON>(0x1u); }
 ATOM WINAPI RegisterClassExA(const void * /*wc*/) { return 1u; }
 HWND WINAPI CreateWindowExA(DWORD /*ex*/, LPCSTR /*cls*/, LPCSTR title, DWORD /*style*/,
-                            int /*x*/, int /*y*/, int /*w*/, int /*h*/, HWND /*parent*/,
+                            int /*x*/, int /*y*/, int w, int h, HWND /*parent*/,
                             void * /*menu*/, HINSTANCE /*inst*/, LPVOID /*param*/) {
-  LogStubCall(title ? title : "CreateWindowExA");
-  static int g_dummy_hwnd_tag = 0;
-  return static_cast<HWND>(IdToHandle(g_handles.Register(&g_dummy_hwnd_tag, batbricks::memory::HandleTag::kWindow)));
+  const uint32_t width = (w > 0 && w < 8192) ? static_cast<uint32_t>(w) : 800u;
+  const uint32_t height = (h > 0 && h < 8192) ? static_cast<uint32_t>(h) : 600u;
+  auto *win = new DxvkXcbWindow{};
+  win->width = width;
+  win->height = height;
+#if defined(__linux__)
+  const char *disp = std::getenv("DISPLAY");
+  if (disp && *disp && g_xcb.Load()) {
+    int screen_num = 0;
+    xcb_connection_t *conn = g_xcb.connect(nullptr, &screen_num);
+    if (conn && (!g_xcb.connection_has_error || g_xcb.connection_has_error(conn) == 0)) {
+      const xcb_setup_t *setup = g_xcb.get_setup(conn);
+      xcb_screen_iterator_t it = g_xcb.setup_roots_iterator(setup);
+      xcb_screen_t *screen = it.data;
+      uint32_t xwin = g_xcb.generate_id(conn);
+      uint32_t mask = XCB_CW_EVENT_MASK;
+      uint32_t vals[1] = {XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_STRUCTURE_NOTIFY |
+                          XCB_EVENT_MASK_KEY_PRESS | XCB_EVENT_MASK_KEY_RELEASE};
+      g_xcb.create_window(conn, XCB_COPY_FROM_PARENT, xwin, screen->root, 0, 0,
+                          static_cast<uint16_t>(width), static_cast<uint16_t>(height), 0,
+                          XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual, mask, vals);
+      if (title && g_xcb.change_property) {
+        g_xcb.change_property(conn, XCB_PROP_MODE_REPLACE, xwin, XCB_ATOM_WM_NAME, XCB_ATOM_STRING, 8,
+                              static_cast<uint32_t>(std::strlen(title)), title);
+      }
+      g_xcb.map_window(conn, xwin);
+      g_xcb.flush(conn);
+      win->connection = conn;
+      win->window = xwin;
+      std::fprintf(stderr, "[bat-bricks:win32] Created XCB window 0x%x (%ux%u, title='%s')\n",
+                   xwin, width, height, title ? title : "");
+    } else if (conn && g_xcb.disconnect) {
+      g_xcb.disconnect(conn);
+    }
+  }
+#endif
+  if (!g_primary_window) g_primary_window = win;
+  return reinterpret_cast<HWND>(win);
 }
 BOOL WINAPI SetCursorPos(int /*x*/, int /*y*/) { return TRUE; }
 int WINAPI ShowCursor(BOOL show) { return show ? 0 : -1; }
 BOOL WINAPI IsIconic(HWND /*hwnd*/) { return FALSE; }
-HWND WINAPI GetForegroundWindow(void) { return reinterpret_cast<HWND>(0x1u); }
+HWND WINAPI GetForegroundWindow(void) {
+  return g_primary_window ? reinterpret_cast<HWND>(g_primary_window) : reinterpret_cast<HWND>(0x1u);
+}
 BOOL WINAPI DeleteObject(HGDIOBJ /*obj*/) { return TRUE; }
 HDC WINAPI CreateDCA(LPCSTR /*drv*/, LPCSTR /*dev*/, LPCSTR /*out*/, const void * /*dm*/) { return nullptr; }
 BOOL WINAPI DeleteDC(HDC /*dc*/) { return TRUE; }
@@ -935,10 +1143,44 @@ int WINAPI SHCreateDirectoryExA(HWND /*hwnd*/, LPCSTR path, void * /*sa*/) {
   return ec ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS;
 }
 
-/* Direct3D9 / D3DX9 / DirectSound / DirectInput / XInput / Bink shims (M2 link-up -> M3 dxvk-native). */
-IDirect3D9 *WINAPI Direct3DCreate9(UINT /*sdk_ver*/) {
-  LogStubCall("Direct3DCreate9");
-  return nullptr;
+/* Direct3D9 -> dxvk-native Vulkan 1.1 bridge! */
+IDirect3D9 *WINAPI Direct3DCreate9(UINT sdk_ver) {
+  using Create9Fn = IDirect3D9 *(*)(UINT);
+  if (!std::getenv("DXVK_WSI_DRIVER")) {
+    setenv("DXVK_WSI_DRIVER", "XCB", 0);
+  }
+  if (!g_dxvk_d3d9_lib) {
+    const char *env_so = std::getenv("BAT_BRICKS_DXVK_D3D9");
+    const char *candidates[] = {
+        env_so,
+        (sizeof(void *) == 4u) ? "build/dxvk-native-x86/src/d3d9/libdxvk_d3d9.so"
+                               : "build/dxvk-native-x86_64/src/d3d9/libdxvk_d3d9.so",
+        "libdxvk_d3d9.so",
+    };
+    for (const char *path : candidates) {
+      if (!path || !*path) continue;
+      g_dxvk_d3d9_lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+      if (g_dxvk_d3d9_lib) {
+        std::fprintf(stderr, "[bat-bricks:d3d9] Loaded dxvk-native: %s (WSI=%s)\n",
+                     path, std::getenv("DXVK_WSI_DRIVER"));
+        break;
+      } else {
+        std::fprintf(stderr, "[bat-bricks:d3d9] dlopen(%s) failed: %s\n", path, dlerror());
+      }
+    }
+  }
+  if (!g_dxvk_d3d9_lib) {
+    LogStubCall("Direct3DCreate9(no_dxvk_native)");
+    return nullptr;
+  }
+  auto fn = reinterpret_cast<Create9Fn>(dlsym(g_dxvk_d3d9_lib, "Direct3DCreate9"));
+  if (!fn) {
+    std::fprintf(stderr, "[bat-bricks:d3d9] dlsym(Direct3DCreate9) failed\n");
+    return nullptr;
+  }
+  IDirect3D9 *d3d = fn(sdk_ver);
+  std::fprintf(stderr, "[bat-bricks:d3d9] dxvk-native Direct3DCreate9(%u) -> %p\n", sdk_ver, static_cast<void *>(d3d));
+  return d3d ? new batbricks::win32::DxvkD3D9Proxy(d3d) : nullptr;
 }
 const char *WINAPI DXGetErrorString9A(HRESULT /*hr*/) { return "D3D_OK"; }
 const char *WINAPI DXGetErrorDescription9A(HRESULT /*hr*/) { return "bat-bricks D3D9 shim"; }
@@ -1138,13 +1380,26 @@ HRESULT WINAPI D3DXCompileShader(const char *src, uint32_t len, const void *defs
     msg.push_back('\0');
     *errors = new D3dxBufferImpl(std::move(msg));
   }
+  static std::atomic<uint32_t> s_ok{0};
+  static std::atomic<uint32_t> s_fail{0};
   if (!res.ok) {
+    const uint32_t f = ++s_fail;
+    if (f <= 8u) {
+      std::fprintf(stderr, "[bat-bricks:hlsl] FAIL #%u entry=%s prof=%s len=%u err=%.240s\n",
+                   f, fn ? fn : "main", prof, len, res.messages.c_str());
+    }
     if (errors && *errors == nullptr) {
       const char fallback[] = "D3DXCompileShader: vkd3d-shader compilation failed";
       std::vector<uint8_t> msg(fallback, fallback + sizeof(fallback));
       *errors = new D3dxBufferImpl(std::move(msg));
     }
     return E_FAIL;
+  }
+  const uint32_t ok = ++s_ok;
+  static const bool log_hlsl = (std::getenv("BAT_BRICKS_LOG_HLSL") != nullptr);
+  if (log_hlsl && (ok <= 5u || (ok % 25u) == 0u)) {
+    std::fprintf(stderr, "[bat-bricks:hlsl] OK #%u entry=%s prof=%s len=%u bytecode=%zu consts=%zu\n",
+                 ok, fn ? fn : "main", prof, len, res.bytecode.size(), res.constants.size());
   }
 
   if (constants) {
@@ -1155,13 +1410,213 @@ HRESULT WINAPI D3DXCompileShader(const char *src, uint32_t len, const void *defs
   }
   return S_OK;
 }
-HRESULT WINAPI D3DXCreateTextureFromFileInMemoryEx(void *, const void *, uint32_t, uint32_t, uint32_t, uint32_t,
-                                                   uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t,
-                                                   void *, void *, void **res) {
-  LogStubCall("D3DXCreateTextureFromFileInMemoryEx");
-  if (res) *res = nullptr;
-  return E_FAIL;
+namespace {
+
+uint32_t ReadDdsU32(const uint8_t *p, size_t off) {
+  return static_cast<uint32_t>(p[off]) | (static_cast<uint32_t>(p[off + 1]) << 8u) |
+         (static_cast<uint32_t>(p[off + 2]) << 16u) | (static_cast<uint32_t>(p[off + 3]) << 24u);
 }
+
+struct D3dxImageInfoAbi {
+  uint32_t Width;
+  uint32_t Height;
+  uint32_t Depth;
+  uint32_t MipLevels;
+  int32_t Format;
+  int32_t ResourceType;
+  int32_t ImageFileFormat;
+};
+
+HRESULT CreateDdsTextureFromMemoryImpl(IDirect3DDevice9 *dev, const void *src_data, uint32_t src_size,
+                                       uint32_t req_levels, uint32_t usage, int32_t pool_in,
+                                       void *info_out, void **tex_out) {
+  if (tex_out) *tex_out = nullptr;
+  if (!dev || !src_data || src_size < 128u || !tex_out) return E_INVALIDARG;
+  const auto *bytes = static_cast<const uint8_t *>(src_data);
+  if (ReadDdsU32(bytes, 0) != 0x20534444u /* "DDS " */) {
+    std::fprintf(stderr, "[bat-bricks:d3dx] Non-DDS texture magic=0x%08x size=%u\n", ReadDdsU32(bytes, 0), src_size);
+    return E_FAIL;
+  }
+  const uint32_t height = ReadDdsU32(bytes, 12);
+  const uint32_t width = ReadDdsU32(bytes, 16);
+  uint32_t mips = ReadDdsU32(bytes, 28);
+  if (mips == 0u) mips = 1u;
+  if (req_levels != 0u && req_levels != 0xffffffffu && req_levels < mips) mips = req_levels;
+
+  const uint32_t pf_flags = ReadDdsU32(bytes, 80);
+  const uint32_t fourcc = ReadDdsU32(bytes, 84);
+  const uint32_t rgb_bits = ReadDdsU32(bytes, 88);
+  const uint32_t r_mask = ReadDdsU32(bytes, 92);
+  const uint32_t a_mask = ReadDdsU32(bytes, 104);
+
+  D3DFORMAT fmt = D3DFMT_A8R8G8B8;
+  bool is_bc = false;
+  uint32_t block_bytes = 0;
+  uint32_t src_bpp = 4;
+  bool swap_rb = false;
+  bool expand_24 = false;
+
+  if ((pf_flags & 0x4u) != 0u) { // DDPF_FOURCC
+    fmt = static_cast<D3DFORMAT>(fourcc);
+    if (fourcc == D3DFMT_DXT1) { is_bc = true; block_bytes = 8; }
+    else if (fourcc == D3DFMT_DXT2 || fourcc == D3DFMT_DXT3 || fourcc == D3DFMT_DXT4 || fourcc == D3DFMT_DXT5) {
+      is_bc = true; block_bytes = 16;
+    } else if (fourcc == 113u) { src_bpp = 8; } // A16B16G16R16F
+    else if (fourcc == 114u) { src_bpp = 4; }   // R32F
+    else if (fourcc == 116u) { src_bpp = 16; }  // A32B32G32R32F
+  } else if (rgb_bits == 32u) {
+    fmt = (a_mask != 0u) ? D3DFMT_A8R8G8B8 : D3DFMT_X8R8G8B8;
+    src_bpp = 4;
+    swap_rb = (r_mask == 0x000000ffu);
+  } else if (rgb_bits == 24u) {
+    fmt = D3DFMT_X8R8G8B8;
+    src_bpp = 3;
+    expand_24 = true;
+    swap_rb = (r_mask == 0x000000ffu);
+  } else if (rgb_bits == 16u) {
+    src_bpp = 2;
+    if (a_mask == 0xf000u) fmt = static_cast<D3DFORMAT>(26);       // A4R4G4B4
+    else if (a_mask == 0x8000u) fmt = static_cast<D3DFORMAT>(25);  // A1R5G5B5
+    else if (a_mask == 0xff00u) fmt = static_cast<D3DFORMAT>(51);  // A8L8
+    else fmt = static_cast<D3DFORMAT>(23);                         // R5G6B5
+  } else if (rgb_bits == 8u) {
+    src_bpp = 1;
+    fmt = (a_mask == 0xffu) ? static_cast<D3DFORMAT>(28) : static_cast<D3DFORMAT>(50); // A8 / L8
+  }
+
+  if (info_out) {
+    auto *ii = static_cast<D3dxImageInfoAbi *>(info_out);
+    ii->Width = width;
+    ii->Height = height;
+    ii->Depth = 1;
+    ii->MipLevels = mips;
+    ii->Format = static_cast<int32_t>(fmt);
+    ii->ResourceType = static_cast<int32_t>(D3DRTYPE_TEXTURE);
+    ii->ImageFileFormat = 4; // D3DXIFF_DDS
+  }
+
+  const D3DPOOL pool = (pool_in >= 0 && pool_in <= 3) ? static_cast<D3DPOOL>(pool_in) : D3DPOOL_MANAGED;
+  IDirect3DTexture9 *tex = nullptr;
+  HRESULT hr = dev->CreateTexture(width, height, mips, usage, fmt, pool, &tex, nullptr);
+  if (hr != D3D_OK || !tex) {
+    std::fprintf(stderr, "[bat-bricks:d3dx] CreateTexture(%ux%u mips=%u fmt=0x%x) failed hr=0x%08lx\n",
+                 width, height, mips, static_cast<unsigned>(fmt), static_cast<unsigned long>(hr));
+    return hr != D3D_OK ? hr : E_FAIL;
+  }
+
+  size_t off = 128u;
+  uint32_t mw = width, mh = height;
+  for (uint32_t lvl = 0; lvl < mips && off < src_size; ++lvl) {
+    const uint32_t rows = is_bc ? std::max(1u, (mh + 3u) / 4u) : mh;
+    const uint32_t src_pitch = is_bc ? (std::max(1u, (mw + 3u) / 4u) * block_bytes) : (mw * src_bpp);
+    const size_t level_bytes = static_cast<size_t>(rows) * static_cast<size_t>(src_pitch);
+    if (off + level_bytes > src_size) break;
+
+    D3DLOCKED_RECT lr{};
+    if (tex->LockRect(lvl, &lr, nullptr, 0) == D3D_OK && lr.pBits) {
+      for (uint32_t y = 0; y < rows; ++y) {
+        const uint8_t *srow = bytes + off + static_cast<size_t>(y) * src_pitch;
+        auto *drow = static_cast<uint8_t *>(lr.pBits) + static_cast<size_t>(y) * static_cast<size_t>(lr.Pitch);
+        if (expand_24) {
+          for (uint32_t x = 0; x < mw; ++x) {
+            drow[x * 4 + 0] = swap_rb ? srow[x * 3 + 2] : srow[x * 3 + 0];
+            drow[x * 4 + 1] = srow[x * 3 + 1];
+            drow[x * 4 + 2] = swap_rb ? srow[x * 3 + 0] : srow[x * 3 + 2];
+            drow[x * 4 + 3] = 0xffu;
+          }
+        } else if (swap_rb && src_bpp == 4u) {
+          for (uint32_t x = 0; x < mw; ++x) {
+            drow[x * 4 + 0] = srow[x * 4 + 2];
+            drow[x * 4 + 1] = srow[x * 4 + 1];
+            drow[x * 4 + 2] = srow[x * 4 + 0];
+            drow[x * 4 + 3] = srow[x * 4 + 3];
+          }
+        } else {
+          std::memcpy(drow, srow, src_pitch);
+        }
+      }
+      tex->UnlockRect(lvl);
+    }
+    off += level_bytes;
+    mw = std::max(1u, mw >> 1u);
+    mh = std::max(1u, mh >> 1u);
+  }
+
+  *tex_out = tex;
+  return D3D_OK;
+}
+
+} // namespace
+
+HRESULT WINAPI D3DXCreateTextureFromFileInMemory(void *dev, const void *src, uint32_t src_sz, void **res) {
+  return CreateDdsTextureFromMemoryImpl(static_cast<IDirect3DDevice9 *>(dev), src, src_sz, 0, 0, D3DPOOL_MANAGED,
+                                        nullptr, res);
+}
+
+HRESULT WINAPI D3DXCreateTextureFromFileInMemoryEx(void *dev, const void *src, uint32_t src_sz, uint32_t /*w*/,
+                                                   uint32_t /*h*/, uint32_t levels, uint32_t usage, int32_t /*fmt*/,
+                                                   int32_t pool, uint32_t /*flt*/, uint32_t /*mflt*/, uint32_t /*ck*/,
+                                                   void *info, void * /*pal*/, void **res) {
+  return CreateDdsTextureFromMemoryImpl(static_cast<IDirect3DDevice9 *>(dev), src, src_sz, levels, usage, pool,
+                                        info, res);
+}
+HRESULT WINAPI D3DXCreateCubeTextureFromFileInMemory(void *dev, const void *src, uint32_t src_sz, void **res) {
+  if (res) *res = nullptr;
+  auto *device = static_cast<IDirect3DDevice9 *>(dev);
+  if (!device || !src || src_sz < 128u || !res) return D3DERR_INVALIDCALL;
+  const auto *bytes = static_cast<const uint8_t *>(src);
+  if (ReadDdsU32(bytes, 0) != 0x20534444u || ReadDdsU32(bytes, 4) != 124u) return D3DERR_INVALIDCALL;
+  const uint32_t height = ReadDdsU32(bytes, 12);
+  const uint32_t width = ReadDdsU32(bytes, 16);
+  const uint32_t edge = std::max(width, height);
+  uint32_t mip_count = ReadDdsU32(bytes, 28);
+  if (mip_count == 0u) mip_count = 1u;
+  const uint32_t pf_flags = ReadDdsU32(bytes, 80);
+  const uint32_t fourcc = ReadDdsU32(bytes, 84);
+  const uint32_t rgb_bits = ReadDdsU32(bytes, 88);
+  D3DFORMAT fmt = D3DFMT_A8R8G8B8;
+  bool block_compressed = false;
+  uint32_t block_bytes = 0;
+  uint32_t bpp = 4;
+  if ((pf_flags & 0x4u) != 0u) {
+    block_compressed = true;
+    if (fourcc == 0x31545844u) { fmt = D3DFMT_DXT1; block_bytes = 8u; }
+    else if (fourcc == 0x33545844u) { fmt = D3DFMT_DXT3; block_bytes = 16u; }
+    else if (fourcc == 0x35545844u) { fmt = D3DFMT_DXT5; block_bytes = 16u; }
+    else return D3DERR_INVALIDCALL;
+  } else {
+    bpp = std::max<uint32_t>(1u, rgb_bits / 8u);
+    if (rgb_bits == 32u) fmt = D3DFMT_A8R8G8B8;
+    else if (rgb_bits == 16u) fmt = D3DFMT_R5G6B5;
+    else if (rgb_bits == 8u) fmt = D3DFMT_L8;
+  }
+  IDirect3DCubeTexture9 *cube = nullptr;
+  HRESULT hr = device->CreateCubeTexture(edge, mip_count, 0, fmt, D3DPOOL_MANAGED, &cube, nullptr);
+  if (hr != D3D_OK || !cube) return hr;
+  size_t off = 128u;
+  for (uint32_t face = 0; face < 6u; ++face) {
+    uint32_t me = edge;
+    for (uint32_t lvl = 0; lvl < mip_count && off < src_sz; ++lvl) {
+      const uint32_t row_bytes = block_compressed ? (((me + 3u) / 4u) * block_bytes) : (me * bpp);
+      const uint32_t rows = block_compressed ? ((me + 3u) / 4u) : me;
+      const size_t level_bytes = static_cast<size_t>(row_bytes) * static_cast<size_t>(rows);
+      if (off + level_bytes > src_sz) break;
+      D3DLOCKED_RECT lr{};
+      if (cube->LockRect(static_cast<D3DCUBEMAP_FACES>(face), lvl, &lr, nullptr, 0) == D3D_OK && lr.pBits) {
+        for (uint32_t r = 0; r < rows; ++r) {
+          std::memcpy(static_cast<uint8_t *>(lr.pBits) + static_cast<size_t>(r) * static_cast<size_t>(lr.Pitch),
+                      bytes + off + static_cast<size_t>(r) * static_cast<size_t>(row_bytes), row_bytes);
+        }
+        cube->UnlockRect(static_cast<D3DCUBEMAP_FACES>(face), lvl);
+      }
+      off += level_bytes;
+      me = std::max(1u, me >> 1u);
+    }
+  }
+  *res = cube;
+  return D3D_OK;
+}
+
 HRESULT WINAPI D3DXCreateRenderToSurface(void *, uint32_t, uint32_t, int32_t, int32_t, int32_t, void **r) {
   LogStubCall("D3DXCreateRenderToSurface");
   if (r) *r = nullptr;
@@ -1191,15 +1646,272 @@ HRESULT WINAPI D3DXSaveSurfaceToFileInMemory(void **buf, int32_t, void *, const 
   return E_FAIL;
 }
 
+namespace {
+
+class DirectSound3DListenerImpl {
+public:
+  virtual HRESULT WINAPI QueryInterface(const void *, void **ppv) {
+    if (!ppv) return E_POINTER;
+    *ppv = this;
+    AddRef();
+    return S_OK;
+  }
+  virtual ULONG WINAPI AddRef() { return ++refs_; }
+  virtual ULONG WINAPI Release() {
+    ULONG r = --refs_;
+    if (r == 0) delete this;
+    return r;
+  }
+  virtual HRESULT WINAPI GetAllParameters(void *) { return S_OK; }                                      // 3
+  virtual HRESULT WINAPI GetDistanceFactor(float *v) { if (v) *v = 1.0f; return S_OK; }                 // 4
+  virtual HRESULT WINAPI GetDopplerFactor(float *v) { if (v) *v = 1.0f; return S_OK; }                  // 5
+  virtual HRESULT WINAPI GetOrientation(void *, void *) { return S_OK; }                                // 6
+  virtual HRESULT WINAPI GetPosition(void *) { return S_OK; }                                           // 7
+  virtual HRESULT WINAPI GetRolloffFactor(float *v) { if (v) *v = 1.0f; return S_OK; }                  // 8
+  virtual HRESULT WINAPI GetVelocity(void *) { return S_OK; }                                           // 9
+  virtual HRESULT WINAPI SetAllParameters(const void *, DWORD) { return S_OK; }                         // 10
+  virtual HRESULT WINAPI SetDistanceFactor(float, DWORD) { return S_OK; }                               // 11
+  virtual HRESULT WINAPI SetDopplerFactor(float, DWORD) { return S_OK; }                                // 12
+  virtual HRESULT WINAPI SetOrientation(float, float, float, float, float, float, DWORD) { return S_OK; } // 13
+  virtual HRESULT WINAPI SetPosition(float, float, float, DWORD) { return S_OK; }                       // 14
+  virtual HRESULT WINAPI SetRolloffFactor(float, DWORD) { return S_OK; }                                // 15
+  virtual HRESULT WINAPI SetVelocity(float, float, float, DWORD) { return S_OK; }                       // 16
+  virtual HRESULT WINAPI CommitDeferredSettings() { return S_OK; }                                      // 17
+
+private:
+  std::atomic<uint32_t> refs_{1};
+};
+
+class DirectSoundBufferImpl {
+public:
+  explicit DirectSoundBufferImpl(uint32_t bytes) : pcm_(bytes ? bytes : 65536u, 0) {}
+
+  virtual HRESULT WINAPI QueryInterface(const void *, void **ppv) {
+    if (!ppv) return E_POINTER;
+    *ppv = new DirectSound3DListenerImpl();
+    return S_OK;
+  }
+  virtual ULONG WINAPI AddRef() { return ++refs_; }
+  virtual ULONG WINAPI Release() {
+    ULONG r = --refs_;
+    if (r == 0) delete this;
+    return r;
+  }
+  virtual HRESULT WINAPI GetCaps(void *caps) {
+    if (caps) {
+      auto *u = static_cast<uint32_t *>(caps);
+      u[2] = static_cast<uint32_t>(pcm_.size());
+    }
+    return S_OK;
+  }                                                                                                     // 3
+  virtual HRESULT WINAPI GetCurrentPosition(DWORD *play, DWORD *write) {
+    if (play) *play = play_pos_;
+    if (write) *write = (play_pos_ + 1024u) % static_cast<DWORD>(pcm_.size());
+    return S_OK;
+  }                                                                                                     // 4
+  virtual HRESULT WINAPI GetFormat(void *, DWORD, DWORD *w) { if (w) *w = 0; return S_OK; }             // 5
+  virtual HRESULT WINAPI GetVolume(LONG *v) { if (v) *v = volume_; return S_OK; }                       // 6
+  virtual HRESULT WINAPI GetPan(LONG *p) { if (p) *p = pan_; return S_OK; }                             // 7
+  virtual HRESULT WINAPI GetFrequency(DWORD *f) { if (f) *f = freq_; return S_OK; }                     // 8
+  virtual HRESULT WINAPI GetStatus(DWORD *s) { if (s) *s = status_; return S_OK; }                      // 9
+  virtual HRESULT WINAPI Initialize(void *, const void *) { return S_OK; }                              // 10
+  virtual HRESULT WINAPI Lock(DWORD off, DWORD bytes, void **p1, DWORD *b1, void **p2, DWORD *b2, DWORD) {
+    const DWORD sz = static_cast<DWORD>(pcm_.size());
+    if (sz == 0) return E_FAIL;
+    off %= sz;
+    if (bytes == 0 || bytes > sz) bytes = sz;
+    const DWORD first = std::min(bytes, sz - off);
+    const DWORD second = bytes - first;
+    if (p1) *p1 = pcm_.data() + off;
+    if (b1) *b1 = first;
+    if (p2) *p2 = second ? pcm_.data() : nullptr;
+    if (b2) *b2 = second;
+    return S_OK;
+  }                                                                                                     // 11
+  virtual HRESULT WINAPI Play(DWORD, DWORD, DWORD flags) { status_ = 1u | ((flags & 1u) ? 4u : 0u); return S_OK; } // 12
+  virtual HRESULT WINAPI SetCurrentPosition(DWORD p) { play_pos_ = pcm_.empty() ? 0u : (p % static_cast<DWORD>(pcm_.size())); return S_OK; } // 13
+  virtual HRESULT WINAPI SetFormat(const void *) { return S_OK; }                                       // 14
+  virtual HRESULT WINAPI SetVolume(LONG v) { volume_ = v; return S_OK; }                                // 15
+  virtual HRESULT WINAPI SetPan(LONG p) { pan_ = p; return S_OK; }                                      // 16
+  virtual HRESULT WINAPI SetFrequency(DWORD f) { freq_ = f ? f : 44100u; return S_OK; }                 // 17
+  virtual HRESULT WINAPI Stop() { status_ = 0; return S_OK; }                                           // 18
+  virtual HRESULT WINAPI Unlock(void *, DWORD, void *, DWORD) { return S_OK; }                          // 19
+  virtual HRESULT WINAPI Restore() { return S_OK; }                                                     // 20
+
+private:
+  std::atomic<uint32_t> refs_{1};
+  std::vector<uint8_t> pcm_;
+  DWORD play_pos_ = 0;
+  DWORD freq_ = 44100;
+  DWORD status_ = 0;
+  LONG volume_ = 0;
+  LONG pan_ = 0;
+};
+
+class DirectSoundImpl {
+public:
+  virtual HRESULT WINAPI QueryInterface(const void *, void **ppv) {
+    if (!ppv) return E_POINTER;
+    *ppv = this;
+    AddRef();
+    return S_OK;
+  }
+  virtual ULONG WINAPI AddRef() { return ++refs_; }
+  virtual ULONG WINAPI Release() {
+    ULONG r = --refs_;
+    if (r == 0) delete this;
+    return r;
+  }
+  virtual HRESULT WINAPI CreateSoundBuffer(const void *desc, void **out, void *) {                      // 3
+    if (!out) return E_POINTER;
+    uint32_t bytes = 65536u;
+    if (desc) {
+      const auto *u = static_cast<const uint32_t *>(desc);
+      if (u[2] > 0u) bytes = u[2];
+    }
+    *out = new DirectSoundBufferImpl(bytes);
+    return S_OK;
+  }
+  virtual HRESULT WINAPI GetCaps(void *caps) {
+    if (caps) {
+      auto *u = static_cast<uint32_t *>(caps);
+      const uint32_t sz = u[0];
+      if (sz >= 16u && sz <= 256u) {
+        std::memset(u + 1, 0, sz - 4u);
+        u[1] = 0x00000101u;
+      }
+    }
+    return S_OK;
+  }                                                                                                     // 4
+  virtual HRESULT WINAPI DuplicateSoundBuffer(void *orig, void **out) {
+    if (!out) return E_POINTER;
+    (void)orig;
+    *out = new DirectSoundBufferImpl(65536u);
+    return S_OK;
+  }                                                                                                     // 5
+  virtual HRESULT WINAPI SetCooperativeLevel(HWND, DWORD) { return S_OK; }                              // 6
+  virtual HRESULT WINAPI Compact() { return S_OK; }                                                     // 7
+  virtual HRESULT WINAPI GetSpeakerConfig(DWORD *cfg) { if (cfg) *cfg = 2u; return S_OK; }              // 8
+  virtual HRESULT WINAPI SetSpeakerConfig(DWORD) { return S_OK; }                                       // 9
+  virtual HRESULT WINAPI Initialize(const void *) { return S_OK; }                                      // 10
+
+private:
+  std::atomic<uint32_t> refs_{1};
+};
+
+} // namespace
+
 HRESULT WINAPI DirectSoundCreate(void * /*guid*/, void **ds, void * /*outer*/) {
-  LogStubCall("DirectSoundCreate");
-  if (ds) *ds = nullptr;
-  return E_FAIL;
+  if (!ds) return E_POINTER;
+  *ds = new DirectSoundImpl();
+  std::fprintf(stderr, "[bat-bricks:audio] DirectSoundCreate -> %p\n", *ds);
+  return S_OK;
 }
+namespace {
+
+class DirectInputDevice8Impl {
+public:
+  virtual HRESULT WINAPI QueryInterface(const void *, void **ppv) {
+    if (!ppv) return E_POINTER;
+    *ppv = this;
+    AddRef();
+    return S_OK;
+  }
+  virtual ULONG WINAPI AddRef() { return ++refs_; }
+  virtual ULONG WINAPI Release() {
+    ULONG r = --refs_;
+    if (r == 0) delete this;
+    return r;
+  }
+  // slot 3: GetCapabilities
+  virtual HRESULT WINAPI GetCapabilities(void *caps) {
+    if (caps) {
+      auto *u = static_cast<uint32_t *>(caps);
+      u[1] = 1; // DIDC_ATTACHED
+      u[2] = 0x12; // DI8DEVTYPE_MOUSE
+      u[3] = 3; // axes
+      u[4] = 3; // buttons
+      u[5] = 0; // povs
+    }
+    return S_OK;
+  }
+  virtual HRESULT WINAPI EnumObjects(void *, void *, DWORD) { return S_OK; }              // slot 4
+  virtual HRESULT WINAPI GetProperty(const void *, void *) { return S_OK; }               // slot 5
+  virtual HRESULT WINAPI SetProperty(const void *, const void *) { return S_OK; }         // slot 6
+  virtual HRESULT WINAPI Acquire() { return S_OK; }                                       // slot 7
+  virtual HRESULT WINAPI Unacquire() { return S_OK; }                                     // slot 8
+  virtual HRESULT WINAPI GetDeviceState(DWORD cb, void *data) {                           // slot 9
+    if (data && cb > 0) std::memset(data, 0, cb);
+    return S_OK;
+  }
+  virtual HRESULT WINAPI GetDeviceData(DWORD, void *, DWORD *inout, DWORD) {              // slot 10
+    if (inout) *inout = 0;
+    return S_OK;
+  }
+  virtual HRESULT WINAPI SetDataFormat(const void *) { return S_OK; }                     // slot 11
+  virtual HRESULT WINAPI SetEventNotification(HANDLE) { return S_OK; }                    // slot 12
+  virtual HRESULT WINAPI SetCooperativeLevel(HWND, DWORD) { return S_OK; }                // slot 13
+  virtual HRESULT WINAPI GetObjectInfo(void *, DWORD, DWORD) { return E_FAIL; }           // slot 14
+  virtual HRESULT WINAPI GetDeviceInfo(void *) { return E_FAIL; }                         // slot 15
+  virtual HRESULT WINAPI RunControlPanel(HWND, DWORD) { return S_OK; }                    // slot 16
+  virtual HRESULT WINAPI Initialize(HINSTANCE, DWORD, const void *) { return S_OK; }      // slot 17
+  virtual HRESULT WINAPI CreateEffect(const void *, const void *, void **, void *) { return E_FAIL; } // 18
+  virtual HRESULT WINAPI EnumEffects(void *, void *, DWORD) { return S_OK; }              // 19
+  virtual HRESULT WINAPI GetEffectInfo(void *, const void *) { return E_FAIL; }           // 20
+  virtual HRESULT WINAPI GetForceFeedbackState(DWORD *s) { if (s) *s = 0; return S_OK; }  // 21
+  virtual HRESULT WINAPI SendForceFeedbackCommand(DWORD) { return S_OK; }                 // 22
+  virtual HRESULT WINAPI EnumCreatedEffectObjects(void *, void *, DWORD) { return S_OK; } // 23
+  virtual HRESULT WINAPI Escape(void *) { return E_FAIL; }                                // 24
+  virtual HRESULT WINAPI Poll() { return S_OK; }                                          // 25
+  virtual HRESULT WINAPI SendDeviceData(DWORD, const void *, DWORD *n, DWORD) { if (n) *n = 0; return S_OK; } // 26
+  virtual HRESULT WINAPI EnumEffectsInFile(const char *, void *, void *, DWORD) { return S_OK; } // 27
+  virtual HRESULT WINAPI WriteEffectToFile(const char *, DWORD, void *, DWORD) { return S_OK; }  // 28
+  virtual HRESULT WINAPI BuildActionMap(void *, const char *, DWORD) { return S_OK; }     // 29
+  virtual HRESULT WINAPI SetActionMap(void *, const char *, DWORD) { return S_OK; }       // 30
+  virtual HRESULT WINAPI GetImageInfo(void *) { return E_FAIL; }                          // 31
+
+private:
+  std::atomic<uint32_t> refs_{1};
+};
+
+class DirectInput8Impl {
+public:
+  virtual HRESULT WINAPI QueryInterface(const void *, void **ppv) {
+    if (!ppv) return E_POINTER;
+    *ppv = this;
+    AddRef();
+    return S_OK;
+  }
+  virtual ULONG WINAPI AddRef() { return ++refs_; }
+  virtual ULONG WINAPI Release() {
+    ULONG r = --refs_;
+    if (r == 0) delete this;
+    return r;
+  }
+  virtual HRESULT WINAPI CreateDevice(const void *, void **out_dev, void *) {             // slot 3
+    if (!out_dev) return E_POINTER;
+    *out_dev = new DirectInputDevice8Impl();
+    return S_OK;
+  }
+  virtual HRESULT WINAPI EnumDevices(DWORD, void *, void *, DWORD) { return S_OK; }       // slot 4
+  virtual HRESULT WINAPI GetDeviceStatus(const void *) { return S_OK; }                   // slot 5
+  virtual HRESULT WINAPI RunControlPanel(HWND, DWORD) { return S_OK; }                    // slot 6
+  virtual HRESULT WINAPI Initialize(HINSTANCE, DWORD) { return S_OK; }                    // slot 7
+  virtual HRESULT WINAPI FindDevice(const void *, const char *, void *) { return E_FAIL; }// slot 8
+  virtual HRESULT WINAPI EnumDevicesBySemantics(const char *, void *, void *, void *, DWORD) { return S_OK; } // 9
+  virtual HRESULT WINAPI ConfigureDevices(void *, void *, DWORD, void *) { return S_OK; } // 10
+
+private:
+  std::atomic<uint32_t> refs_{1};
+};
+
+} // namespace
+
 HRESULT WINAPI DirectInput8Create(void *, uint32_t, const void *, void **out, void *) {
-  LogStubCall("DirectInput8Create");
-  if (out) *out = nullptr;
-  return E_FAIL;
+  if (!out) return E_POINTER;
+  *out = new DirectInput8Impl();
+  std::fprintf(stderr, "[bat-bricks:input] DirectInput8Create -> %p\n", *out);
+  return S_OK;
 }
 int32_t WINAPI XInputGetState(uint32_t /*port*/, void * /*state*/) { return 1167; /* ERROR_DEVICE_NOT_CONNECTED */ }
 uint32_t WINAPI XInputSetState(uint32_t /*port*/, void * /*vib*/) { return 1167u; }
@@ -1224,5 +1936,34 @@ int32_t WINAPI BinkCopyToBufferRect(void *, void *, int32_t, uint32_t, uint32_t,
 int32_t WINAPI BinkSetSoundSystem(void * /*open*/, uint32_t /*param*/) { return 1; }
 void *WINAPI BinkOpenDirectSound(uint32_t /*param*/) { return nullptr; }
 void WINAPI BinkSetSoundTrack(uint32_t /*total*/, uint32_t * /*tracks*/) {}
+
+void batbricks_vector_constructor_iterator(void *p, uint32_t size, int32_t count, void *ctor) {
+  if (!p || !ctor || count <= 0) return;
+  auto *fn = reinterpret_cast<void (*)(void *)>(ctor);
+  auto *cur = static_cast<uint8_t *>(p);
+  for (int32_t i = 0; i < count; ++i) {
+    fn(cur);
+    cur += size;
+  }
+}
+
+FILE *batbricks_fopen(const char *path, const char *mode) {
+  if (!path || !mode) return nullptr;
+  std::string norm(path);
+  for (char &ch : norm) {
+    if (ch == '\\') ch = '/';
+  }
+  const bool write_mode = (std::strchr(mode, 'w') != nullptr || std::strchr(mode, 'a') != nullptr ||
+                           std::strchr(mode, '+') != nullptr);
+  std::filesystem::path resolved(norm);
+  if (resolved.is_relative() && norm.rfind("saves/", 0) != 0) {
+    resolved = ResolvePath(norm.c_str(), write_mode);
+  }
+  if (write_mode && !resolved.parent_path().empty()) {
+    std::error_code ec;
+    std::filesystem::create_directories(resolved.parent_path(), ec);
+  }
+  return ::fopen(resolved.c_str(), mode);
+}
 
 } // extern "C"

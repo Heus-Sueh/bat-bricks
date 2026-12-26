@@ -18,7 +18,12 @@
 
 extern "C" {
 extern const char g_lb1_build_id[];
-int32_t __attribute__((stdcall)) FUN_00527f80(void *hinst, void *prev, char *cmdline, int32_t ncmdshow);
+extern const uint32_t g_lb1_pe_text_va;
+extern const uint32_t g_lb1_pe_text_size;
+extern const batbricks::win32::PeTextTrampoline g_lb1_pe_text_trampolines[];
+extern const size_t g_lb1_pe_text_trampoline_count;
+void Lb1RunStaticInitializers(void);
+int32_t WINAPI FUN_00527f80(void *hinst, void *prev, char *cmdline, int32_t ncmdshow);
 void FUN_00401668(void *argc_like, void *argv_like);
 HRESULT WINAPI D3DXCompileShader(const char *src, uint32_t len, const void *defs, void *inc, const char *fn,
                                  const char *prof, uint32_t flags, void **shader, void **errors, void **constants);
@@ -498,6 +503,10 @@ int main(int argc, char **argv) {
     batbricks::memory::NuArena::Global().Shutdown();
     return 0;
   }
+
+  batbricks::win32::InstallPeTextTrampolines(g_lb1_pe_text_va, g_lb1_pe_text_size, g_lb1_pe_text_trampolines,
+                                             g_lb1_pe_text_trampoline_count);
+  Lb1RunStaticInitializers();
 
   std::printf("[bat-bricks-game] Entering lb1 WinMain (FUN_00527f80)...\n");
   std::fflush(stdout);

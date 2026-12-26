@@ -54,11 +54,13 @@ def compile_lb1_tu(
     cmd = [
         "clang" if is_c else "clang++",
         "-m32",
+        "-malign-double",
         "-O1",
         "-c",
         "-fms-extensions",
         "-fasm-blocks",
         "-fno-strict-aliasing",
+        "-fno-delete-null-pointer-checks",
         "-Wno-everything",
         "-include",
         str(prelude),
@@ -198,12 +200,19 @@ def main() -> int:
     all_objs = sorted(str(p) for p in obj_root.rglob("*.o"))
     vkd3d_lib = ROOT / "build/linux-x86-release/libvkd3d_shader.a"
     extra_libs = [str(vkd3d_lib)] if vkd3d_lib.exists() else []
+    link_flags_file = gen_dir / "lb1_link_flags.txt"
+    section_flags = (
+        [ln.strip() for ln in link_flags_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        if link_flags_file.exists()
+        else []
+    )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     link_cmd = [
         "clang++",
         "-m32",
         "-no-pie",
         "-Wl,--allow-multiple-definition",
+        *section_flags,
         str(gen_dir / "lb1_entry.o"),
         str(gen_dir / "win32_api_shim.o"),
         str(gen_dir / "lb1_missing_data.o"),

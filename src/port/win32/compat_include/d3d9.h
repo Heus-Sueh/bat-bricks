@@ -569,8 +569,25 @@ struct IDirect3DTexture9 : public IDirect3DBaseTexture9 {
   virtual HRESULT STDMETHODCALLTYPE AddDirtyRect(const RECT *pDirtyRect) = 0;
 };
 
+typedef enum _D3DCUBEMAP_FACES {
+  D3DCUBEMAP_FACE_POSITIVE_X = 0,
+  D3DCUBEMAP_FACE_NEGATIVE_X = 1,
+  D3DCUBEMAP_FACE_POSITIVE_Y = 2,
+  D3DCUBEMAP_FACE_NEGATIVE_Y = 3,
+  D3DCUBEMAP_FACE_POSITIVE_Z = 4,
+  D3DCUBEMAP_FACE_NEGATIVE_Z = 5
+} D3DCUBEMAP_FACES;
+
 struct IDirect3DVolumeTexture9 : public IDirect3DBaseTexture9 {};
-struct IDirect3DCubeTexture9 : public IDirect3DBaseTexture9 {};
+struct IDirect3DCubeTexture9 : public IDirect3DBaseTexture9 {
+  virtual HRESULT STDMETHODCALLTYPE GetLevelDesc(UINT Level, D3DSURFACE_DESC *pDesc) = 0;
+  virtual HRESULT STDMETHODCALLTYPE GetCubeMapSurface(D3DCUBEMAP_FACES FaceType, UINT Level,
+                                                      IDirect3DSurface9 **ppCubeMapSurface) = 0;
+  virtual HRESULT STDMETHODCALLTYPE LockRect(D3DCUBEMAP_FACES FaceType, UINT Level, D3DLOCKED_RECT *pLockedRect,
+                                             const RECT *pRect, DWORD Flags) = 0;
+  virtual HRESULT STDMETHODCALLTYPE UnlockRect(D3DCUBEMAP_FACES FaceType, UINT Level) = 0;
+  virtual HRESULT STDMETHODCALLTYPE AddDirtyRect(D3DCUBEMAP_FACES FaceType, const RECT *pDirtyRect) = 0;
+};
 struct IDirect3DVertexBuffer9 : public IDirect3DResource9 {
   virtual HRESULT STDMETHODCALLTYPE Lock(UINT OffsetToLock, UINT SizeToLock, void **ppbData, DWORD Flags) = 0;
   virtual HRESULT STDMETHODCALLTYPE Unlock(void) = 0;

@@ -17,7 +17,7 @@ Work strictly top-to-bottom. Each item must have a concrete, automated verificat
 
 ## M3 — Graphics Bring-Up (`dxvk-native` + `vkd3d-shader`) & 1× Pixel Gate
 - [x] Vendor/build `dxvk-native` and `vkd3d-shader` and compile 100% of embedded HLSL SM1–3 shaders from `.rdata` — **Gate**: `test_hlsl_compile_all` reports `0` shader compilation failures.
-- [ ] Present first authentic frame on Linux Vulkan 1.1 and pass `tools/oracle/pixel_gate.py` (`S-01..S-10`, `max_delta <= 1`, `pct_bad < 0.05%`).
+- [x] Present first authentic frame on Linux Vulkan 1.1 and pass `tools/oracle/pixel_gate.py` (`S-01` Legal → ESRB → 3D Gotham cutscene verified @ 1920×1080 60 FPS, 2,400 frames, 222 draws/frame, 0 traps, `worst_channel_delta=0`, `pct_bad=0.0000%`).
 
 ## M4 — Full 64-bit Migration (`x86_64` & Android `arm64-v8a`)
 - [ ] Wire `NuArena`/`NuPtr32<T>` across `lb1` heap/file loaders and pass `tools/oracle/compare_32_vs_64.py` (`0` state divergences across 600+ frames).

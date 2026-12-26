@@ -116,7 +116,8 @@ static inline int memcpy_s(void *dst, size_t dst_size, const void *src, size_t c
 #  endif
 #  if defined(__i386__)
 #    ifndef __stdcall
-#      define __stdcall __attribute__((stdcall))
+       /* Match dxvk-native Linux x86-32 COM ABI (windows_base.h defines __stdcall/WINAPI/STDMETHODCALLTYPE empty). */
+#      define __stdcall
 #    endif
 #    ifndef __fastcall
 #      define __fastcall __attribute__((fastcall))
@@ -181,6 +182,7 @@ WIN32_PORT_API_SYMS = {
     "D3DXSaveSurfaceToFileInMemory", "DXGetErrorDescription9A", "DXGetErrorString9A",
     "DirectSoundCreate8", "DirectSoundCreate", "DirectInput8Create",
     "XInputGetState", "XInputSetState", "XInputGetCapabilities",
+    "batbricks_fopen",
     # Bink video
     "BinkOpen", "BinkClose", "BinkDoFrame", "BinkCopyToBuffer", "BinkCopyToBufferRect",
     "BinkNextFrame", "BinkWait", "BinkPause", "BinkGoto", "BinkShouldSkip",
@@ -537,19 +539,21 @@ def generate_missing_data_c(
     ctor_copies: list[str] = []
 
     sec_specs = (
-        (".rdata", "g_lb1_orig_rdata"),
-        (".data", "g_lb1_orig_data"),
-        (".shr", "g_lb1_orig_shr"),
-        ("CONST", "g_lb1_orig_const"),
+        (".rdata", "g_lb1_orig_rdata", ".lb1_orig_rdata"),
+        (".data", "g_lb1_orig_data", ".lb1_orig_data"),
+        (".shr", "g_lb1_orig_shr", ".lb1_orig_shr"),
+        ("CONST", "g_lb1_orig_const", ".lb1_orig_const"),
     )
+    link_flags: list[str] = []
 
-    for sec_name, sym_name in sec_specs:
+    for sec_name, sym_name, elf_sec in sec_specs:
         sec = sections.get(sec_name)
         if not sec:
             continue
         raw = exe_bytes[sec["raw_ptr"] : sec["raw_ptr"] + sec["raw_size"]]
         vsize = max(sec["vsize"], len(raw))
         exported_sizes[sec_name] = vsize
+        link_flags.append(f"-Wl,--section-start={elf_sec}=0x{sec['va']:08x}")
         lines.append(f"const uint32_t {sym_name}_va = 0x{sec['va']:08x}u;")
         lines.append(f"const size_t {sym_name}_vsize = {vsize}u;")
         lines.append(f"const size_t {sym_name}_raw_size = {len(raw)}u;")
@@ -558,9 +562,19 @@ def generate_missing_data_c(
             chunk = raw[i : i + 16]
             lines.append("  " + ", ".join(f"0x{b:02x}" for b in chunk) + ",")
         lines.append("};")
-        lines.append(f"__attribute__((aligned(16))) uint8_t {sym_name}_mem[{vsize}];")
+        lines.append(f"extern uint8_t {sym_name}_mem[{vsize}];")
+        lines.append(
+            f'__asm__(".section {elf_sec},\\"aw\\",@nobits\\n"'
+            f'".balign 4096\\n"'
+            f'".globl {sym_name}_mem\\n"'
+            f'"{sym_name}_mem:\\n"'
+            f'".space {vsize}\\n"'
+            f'".previous\\n");'
+        )
         lines.append("")
         ctor_copies.append(f"  memcpy({sym_name}_mem, {sym_name}_init, {len(raw)}u);")
+
+    (out_path.parent / "lb1_link_flags.txt").write_text("\n".join(link_flags) + "\n", encoding="utf-8")
 
     lines.append("__attribute__((constructor(101))) static void lb1_init_orig_sections(void) {")
     lines.extend(ctor_copies)
@@ -841,12 +855,13 @@ def generate_link_bridge_for_objs(
         elif bn in name_to_va:
             sym_to_va[s] = resolve_thunk(name_to_va[bn])
         elif not (s.startswith("_ZN") and re.search(r"[CD][012]E", s)):
-            # Extract lowercase embedded hex VAs from globals/functions/methods (e.g. g_unk00...,
-            # FUN_006999b0); skip C++ constructors/destructors whose class names embed the caller's VA
-            # (e.g. _ZN12Unk69a610BufC1EPvi) so they resolve via call-site deduction instead.
+            # Extract lowercase embedded hex VAs ONLY from the leaf identifier (after `::`), NEVER
+            # from the enclosing class/struct name (e.g. `Unk52b8b0Settings::SetFlag` embeds the
+            # caller's VA in the class name and MUST resolve via call-site deduction, not self-recurse!).
+            leaf_bn = bn.rsplit("::", 1)[-1]
             m = re.search(
                 r"(?:^|[^0-9a-fA-F])(?:0x)?(00[4-9a-f][0-9a-f]{5}|02[0-9a-f]{6}|[4-9a-f][0-9a-f]{5})(?![0-9a-fA-F])",
-                bn,
+                leaf_bn,
             )
             if m:
                 sym_to_va[s] = resolve_thunk(int(m.group(1), 16))
@@ -927,12 +942,166 @@ def generate_link_bridge_for_objs(
         asm_lines.append(f".globl {alias_sym}")
         asm_lines.append(f".type {alias_sym}, @function")
         asm_lines.append(f"{alias_sym}:")
-        asm_lines.append(f"  jmp {target_sym}")
+        # On System V i386 ABI, non-static C++ member calls (`_ZN...`/`_ZNK...`) pass `this` at [esp+4],
+        # whereas free functions (`_Z...` / C symbols) expect arg0 at [esp+4]. When a member stub aliases
+        # a free function (MSVC __thiscall ignoring %ecx), drop [esp+4] and forward args 1..8 cleanly!
+        alias_is_member = alias_sym.startswith(("_ZN", "_ZNK"))
+        target_is_free = (
+            not target_sym.startswith(("_ZN", "_ZNK"))
+            and not target_sym.startswith("lb1_trap_")
+            and target_sym not in ("memset", "free", "fread")
+        )
+        if alias_is_member and target_is_free:
+            # At entry: [esp+0]=ret, [esp+4]=this(drop), [esp+8..36]=args1..8.
+            # Pushing 36(%esp) 8 times copies args 8..1 into [esp+0..28] right before `call`.
+            for _ in range(8):
+                asm_lines.append("  pushl 36(%esp)")
+            asm_lines.append(f"  call {target_sym}")
+            asm_lines.append("  addl $32, %esp")
+            asm_lines.append("  ret")
+        else:
+            asm_lines.append(f"  jmp {target_sym}")
 
     def emit_data_alias(alias_sym: str, mem_sym: str, offset: int) -> None:
         data_alias_lines.append(f'__asm__(".globl {alias_sym}\\n.set {alias_sym}, {mem_sym} + {offset}");')
 
+    # Verified explicit aliases for VC8 CRT helpers & cross-TU decomp struct renames (proven from binary vtables)
+    explicit_func_aliases: dict[str, str] = {
+        "FUN_0073cb80": "memset",
+        "FUN_0073d2ca": "free",
+        "_Z12FUN_0073d2caPv": "free",
+        "FUN_0073dae0": "fread",
+        "_ZN15Unk69a610InterpC1ER12Unk69a610VSAi": "_ZN14PreInterpretorC1ER21VirtualStackAllocatori",
+        "_ZN12Unk69a610BufC1EPvi": "_ZN29ShaderCompilerBufferAllocatorC1ER21VirtualStackAllocatori",
+        "_ZN13Unk69a610PoolC1EPii": "_ZN16NuPadUnk006d7400C1EPii",
+        "_ZN8SCPAlloc6ResizeEi": "_ZN29ShaderCompilerBufferAllocator6ResizeEi",
+        "_ZN6BSGBuf6ResizeEi": "_ZN29ShaderCompilerBufferAllocator6ResizeEi",
+        "_ZN16ShaderBuilderGen4Vfn0Ev": "_ZN16ShaderBuilderGen12ScalarDeleteEj",
+        "_ZN16ShaderBuilderGen4Vfn1Ev": "_ZN16ShaderBuilderGen21SetIncludeDirectoriesEPKc",
+        "_ZN16ShaderBuilderGen4Vfn2Ev": "_ZN16ShaderBuilderGen16SetSaveDirectoryEPKc",
+        "_ZN16ShaderBuilderGen4Vfn3Ev": "_ZN20ShaderBuilderFwdView12FUN_006949b0Eiii",
+        "_ZN16ShaderBuilderGen4Vfn4Ev": "_ZN21ShaderBuilderFlagView7SetFlagEc",
+        "_ZN16ShaderBuilderSub12FUN_00697eb0Eiii": "_ZN19ShaderCompilerState11SetTypeArgsEiii",
+        "_ZN13Unk699cc0ViewC1ER21VirtualStackAllocatori": "_ZN29ShaderCompilerBufferAllocatorC1ER21VirtualStackAllocatori",
+        "_ZN8SCParserC1Ev": "_ZN20ShaderCompilerParserC1Ev",
+        "_ZN8SCParserD1Ev": "_ZN20ShaderCompilerParserD1Ev",
+        "_ZN8SCParser21SetIncludeDirectoriesEPKc": "_ZN20ShaderCompilerParser21SetIncludeDirectoriesEPKc",
+        "_ZN8SCParser5ParseEP8SCPAllocihP8SCPArena": "_ZN20ShaderCompilerParser5ParseEP29ShaderCompilerBufferAllocatorihP21VirtualStackAllocator",
+        "_ZN21VirtualStackAllocatorC1EPvj": "_ZN16NuPadUnk006d74003SetEii",
+        "_ZN21VirtualStackAllocatorD1Ev": "_ZN16NuPadUnk006d7400D1Ev",
+        "Unk_0076a146": "D3DXCreateTextureFromFileInMemory",
+        "Unk_0076a164": "D3DXCreateCubeTextureFromFileInMemory",
+        "_ZN17ShaderManagerHLSL5BuildEPvbS0_j": "_ZN12Unk694f70Mgr5BuildEP19ShaderMtlDescFilterbP13Unk694f70Slotj",
+        "_ZN17ShaderManagerHLSL15AdaptDescriptorEPvS0_": "_ZN12Unk694f70Mgr15AdaptDescriptorEP9AdaptDescP13AdaptMaterial",
+        "_Z19Unk590590_Elem8Ctorv": "_ZN14Unk005905e0ObjC1Ev",
+        "_Z21Unk590590_Elem5c0Ctorv": "_ZN14Unk00590650Obj6Reset2Ev",
+        "_Z27vector_constructor_iteratorPvjiS_": "batbricks_vector_constructor_iterator",
+        "_ZN24ShaderCompilerDictionary14FindDefinitionEPKc": "_ZN11Table6983504FindEPKc",
+        "_ZN24ShaderCompilerDictionary14IsNumericTokenEPKc": "_Z19Unk_IsAllClassCharsPKc",
+        "_ZN9BSGInterp9addSymbolEPKcS1_b": "_ZN15Unk699740Interp9addSymbolEPKcS1_b",
+        "_ZN21NuProcessColourFilter20initTextureResourcesEii": "_ZN24NuProcessColourFilterGen20initTextureResourcesEii",
+        "_ZN21NuProcessColourFilter23destroyTextureResourcesEv": "_ZN24NuProcessColourFilterGen23destroyTextureResourcesEv",
+        "_ZN21NuProcessColourFilter6renderEv": "_ZN24NuProcessColourFilterGen6renderEv",
+        "_ZN12NuSSAOFilter20initTextureResourcesEii": "_ZN15NuSSAOFilterGen20initTextureResourcesEii",
+        "_ZN12NuSSAOFilter23destroyTextureResourcesEv": "_ZN15NuSSAOFilterGen23destroyTextureResourcesEv",
+        "_ZN12NuSSAOFilter6renderEv": "_ZN15NuSSAOFilterGen6renderEv",
+        "_ZN16NuPostFilterBase13initResourcesEv": "_ZN15NuPostFilterGen23destroyTextureResourcesEv",
+        "_ZN16NuPostFilterBase16destroyResourcesEv": "_ZN15NuPostFilterGen23destroyTextureResourcesEv",
+        "_ZN16NuPostFilterBase20initTextureResourcesEii": "_ZN15NuPostFilterGen20initTextureResourcesEii",
+        "_ZN16NuPostFilterBase23destroyTextureResourcesEv": "_ZN15NuPostFilterGen23destroyTextureResourcesEv",
+        "_ZN16NuPostFilterBase6renderEv": "_ZN15NuPostFilterGen6renderEv",
+        "_ZN16NuPostFilterBase5resetEv": "_ZN15NuPostFilterGen5resetEv",
+        "_ZN16NuPostFilterBase8resetAllEv": "_ZN15NuPostFilterGen8resetAllEv",
+        "_ZN16NuPostFilterBase9isEnabledEv": "_ZN15NuPostFilterGen9isEnabledEv",
+        "_ZN9Unk72939013initResourcesEv": "_ZN14NuEdgeAAFilter13initResourcesEv",
+        "_ZN9Unk72939016destroyResourcesEv": "_ZN17NuEdgeAAFilterGen16destroyResourcesEv",
+        "_ZN9Unk72939020initTextureResourcesEii": "_ZN14NuEdgeAAFilter20initTextureResourcesEii",
+        "_ZN9Unk72939023destroyTextureResourcesEv": "_ZN14NuEdgeAAFilter23destroyTextureResourcesEv",
+        "_ZN9Unk7293906renderEv": "_ZN12Unk6f3d80Obj12FUN_006f3d80Ev",
+        "_ZN9Unk7293905resetEv": "_ZN15NuPostFilterGen5resetEv",
+        "_ZN9Unk7293908resetAllEv": "_ZN15NuPostFilterGen8resetAllEv",
+        "_ZN9Unk7293909isEnabledEv": "_ZN15NuPostFilterGen9isEnabledEv",
+        "_ZN15NuPostFilterGen13initResourcesEv": "_ZN15NuPostFilterGen23destroyTextureResourcesEv",
+        "Unk_0073cd6b2": "sprintf",
+        "Unk_0076a176": "D3DXMatrixMultiply",
+        "_Z9InitPaneli": "_Z26Unk_SetPanel3DMul_004e0cc0i",
+        "_Z11NuMouseReadv": "_Z12Unk_0051eaa0v",
+        "_Z28NuOcclusionManagerBeginFramev": "_Z33OcclusionManagerEndFrame_0072aec0v",
+        "_Z24NuDisplayListAnimateMtlsf": "_Z12FUN_00721800f",
+        "_Z20NuFmvCriticalSectionii": "_Z9NuFmvLockii",
+        "_ZN17PadAutoCfgRuntime10FindConfigEhii": "_ZN14FindCfgRuntime10FindConfigEhii",
+        "_ZN13PcLoadRuntime10FindConfigEhii": "_ZN14FindCfgRuntime10FindConfigEhii",
+        "_ZN13SelectCfgView10FindConfigEhii": "_ZN14FindCfgRuntime10FindConfigEhii",
+        "_ZN11BindCfgView10FindConfigEhii": "_ZN14FindCfgRuntime10FindConfigEhii",
+        "_ZN17PadAutoCfgRuntime13InstallConfigEP10PadAutoCfgiiii": "_ZN6pcfull16PC_INPUT_RUNTIME13InstallConfigEPNS_15PC_INPUT_CONFIGEiiii",
+        "_ZN17InstallConfigView13InstallConfigEPviiii": "_ZN6pcfull16PC_INPUT_RUNTIME13InstallConfigEPNS_15PC_INPUT_CONFIGEiiii",
+        "_ZN11BindCfgView13InstallConfigEPviiii": "_ZN6pcfull16PC_INPUT_RUNTIME13InstallConfigEPNS_15PC_INPUT_CONFIGEiiii",
+        "_ZN13SelectCfgView13InstallConfigEPviiii": "_ZN6pcfull16PC_INPUT_RUNTIME13InstallConfigEPNS_15PC_INPUT_CONFIGEiiii",
+        "_ZN13PcLoadRuntime13InstallConfigEP15PC_INPUT_CONFIGiiii": "_ZN6pcfull16PC_INPUT_RUNTIME13InstallConfigEPNS_15PC_INPUT_CONFIGEiiii",
+        "_Z21GroupBuffer_MakeGroupi": "AddSoundGroup",
+        "NuAlloc": "NuMemAllocFn",
+        "_Z7NuAllociPKci": "NuMemAllocFn",
+        "_ZN11Obj00672ed02FnEi": "_ZN11Cls00672ed02FnEi",
+        "_ZN12WorldMapInfoC1Ev": "_ZN11SpecialInitC1Ev",
+        "_ZN12WorldMapInfoC2Ev": "_ZN11SpecialInitC1Ev",
+        "_Z28NuRndrSetDirectionalLightsPSPK7nuvec_sS1_S1_S1_S1_S1_": "_Z12FUN_006eaf90P7nuvec_sS0_S0_S0_S0_S0_",
+        "_Z25GCutsceneFireItemCallbackPvfi": "_Z25GCutsceneFireItemCallbackP9GCutscenefPv",
+    }
+
+    # Index ELF-defined data globals by their annotated PE Steam VA so peer extern aliases
+    # (e.g. WORLD vs g_unk00960894, CameraMtx vs g_unk029f3d20, FRAMETIME vs g_unk00a95fe0)
+    # resolve to the exact same ELF storage via linker --defsym instead of splitting across two copies.
+    elf_data_by_va: dict[int, str] = {}
+    for dsym, (dtype, _dobj) in defined_syms.items():
+        if dtype not in ("B", "D", "G", "S", "R"):
+            continue
+        dva = sym_to_va.get(dsym)
+        if dva is not None and dva not in elf_data_by_va:
+            elf_data_by_va[dva] = dsym
+    extra_defsym_flags: list[str] = []
+
+    def _sig_arity(mangled: str) -> int:
+        dm = demangled.get(mangled, mangled)
+        lp = dm.find("(")
+        rp = dm.rfind(")")
+        if lp == -1 or rp == -1 or rp <= lp + 1:
+            return 0 if lp != -1 else -1
+        inner = dm[lp + 1 : rp].strip()
+        if not inner or inner == "void":
+            return 0
+        depth = 0
+        commas = 0
+        for ch in inner:
+            if ch in "(<":
+                depth += 1
+            elif ch in ")>":
+                depth -= 1
+            elif ch == "," and depth == 0:
+                commas += 1
+        return commas + 1
+
+    def pick_best_overload(alias_sym: str, cands: list[str]) -> str:
+        code_cands = [c for c in cands if defined_syms[c][0] in ("T", "W")]
+        if len(code_cands) <= 1:
+            return code_cands[0] if code_cands else cands[0]
+        want_arity = _sig_arity(alias_sym)
+        if want_arity >= 0:
+            matching = [c for c in code_cands if _sig_arity(c) == want_arity]
+            if matching:
+                return matching[0]
+        return code_cands[0]
+
     for sym in sorted(undef_syms):
+        if sym == "__ImageBase":
+            # In Windows PE, &__ImageBase == 0x00400000 (4 MiB), which InitOnce passes as stream_size!
+            extra_defsym_flags.append("-Wl,--defsym=__ImageBase=0x00400000")
+            stats["explicit_verified_alias"] += 1
+            continue
+        if sym in explicit_func_aliases:
+            target = explicit_func_aliases[sym]
+            emit_func_jump(sym, target)
+            stats["explicit_verified_alias"] += 1
+            continue
         bn = base_name(sym)
         if sym in CRT_STDLIB_SYMS or sym.startswith(
             ("_ZSt", "_ZNSt", "_ZNKSt", "_ZTISt", "_ZTVSt", "_ZTSSt", "__isoc")
@@ -948,26 +1117,27 @@ def generate_link_bridge_for_objs(
                 stats["win32_port_api"] += 1
             continue
 
-        # Direct basename or underscore alias to a defined lb1 symbol
+        # Never alias vtable/RTTI data symbols (_ZTV/_ZTI/_ZTS) to code functions!
+        if sym.startswith(("_ZTV", "_ZTI")):
+            iat_lines.append(f'void *{sym}[32] __attribute__((weak)) = {{0}};')
+            stats["rtti_placeholder"] += 1
+            continue
+
+        # Direct basename or underscore alias to a defined lb1 symbol (with arity-aware overload matching!)
         if bn in def_by_base:
-            target = def_by_base[bn][0]
+            target = pick_best_overload(sym, def_by_base[bn])
             if defined_syms[target][0] in ("T", "W"):
                 emit_func_jump(sym, target)
-            else:
-                # Data symbol defined in another lb1 TU (e.g. C++ mangled vs C extern): copy via linker --defsym or asm?
-                # Check if VA is known so we can alias cleanly, else record.
-                pass
-            if defined_syms[target][0] in ("T", "W"):
                 stats["alias_by_basename"] += 1
                 continue
         if ("_" + bn) in def_by_base:
-            target = def_by_base["_" + bn][0]
+            target = pick_best_overload(sym, def_by_base["_" + bn])
             if defined_syms[target][0] in ("T", "W"):
                 emit_func_jump(sym, target)
                 stats["alias_by_underscore"] += 1
                 continue
         if bn.startswith("_") and bn[1:] in def_by_base:
-            target = def_by_base[bn[1:]][0]
+            target = pick_best_overload(sym, def_by_base[bn[1:]])
             if defined_syms[target][0] in ("T", "W"):
                 emit_func_jump(sym, target)
                 stats["alias_by_underscore"] += 1
@@ -986,6 +1156,12 @@ def generate_link_bridge_for_objs(
                     declared_iat_targets.add(c_fn)
                 iat_lines.append(f"void *{sym} = (void *)&{c_fn}; /* {dll}!{raw_fn} */")
                 stats["iat_pointer_bound"] += 1
+                continue
+
+            # If another lb1 TU already defines an ELF data global at this exact VA, unify via --defsym!
+            if va in elf_data_by_va and elf_data_by_va[va] != sym:
+                extra_defsym_flags.append(f"-Wl,--defsym={sym}={elf_data_by_va[va]}")
+                stats["unified_elf_data"] += 1
                 continue
 
             # Check original PE data sections (.rdata, .data/.bss, .shr, CONST)
@@ -1038,9 +1214,219 @@ def generate_link_bridge_for_objs(
     asm_lines.append('.section .note.GNU-stack,"",@progbits')
     asm_lines.append("")
 
+    # Emit exact-VA PE .text trampoline descriptor table so any indirect call through original
+    # .rdata vtables or .data callback pointers (0x00401000..0x0084f19e) jumps into compiled lb1!
+    text_sec = sections.get(".text", {"va": 0x00401000, "vsize": 0x44f000, "raw_size": 0x44f000})
+    text_va_start = text_sec["va"]
+    text_va_size = max(text_sec["vsize"], text_sec["raw_size"])
+    tramp_map: dict[int, str] = {}
+    for s_va, elf_sym in va_to_elf.items():
+        if defined_syms.get(elf_sym, ("", ""))[0] not in ("T", "W"):
+            continue
+        t_va = steam_to_target_va(s_va)
+        if text_va_start <= t_va < text_va_start + text_va_size - 5:
+            tramp_map[t_va] = elf_sym
+    for thunk_va, target_va in ilt_steam.items():
+        resolved = resolve_thunk(target_va)
+        elf_sym = va_to_elf.get(resolved)
+        if elf_sym and defined_syms.get(elf_sym, ("", ""))[0] in ("T", "W"):
+            t_va = steam_to_target_va(thunk_va)
+            if text_va_start <= t_va < text_va_start + text_va_size - 5 and t_va not in tramp_map:
+                tramp_map[t_va] = elf_sym
+
+    iat_lines.append("")
+    iat_lines.append("struct Lb1PeTextTrampoline { uint32_t pe_va; const void *elf_fn; };")
+    emitted_tramp_decls: set[str] = set()
+    for _tva, elf_sym in sorted(tramp_map.items()):
+        if elf_sym not in emitted_tramp_decls and elf_sym not in declared_iat_targets:
+            iat_lines.append(f"extern void {elf_sym}(void);")
+            emitted_tramp_decls.add(elf_sym)
+    iat_lines.append(f"const uint32_t g_lb1_pe_text_va = 0x{text_va_start:08x}u;")
+    iat_lines.append(f"const uint32_t g_lb1_pe_text_size = 0x{text_va_size:08x}u;")
+    iat_lines.append("const struct Lb1PeTextTrampoline g_lb1_pe_text_trampolines[] = {")
+    for t_va, elf_sym in sorted(tramp_map.items()):
+        iat_lines.append(f"  {{ 0x{t_va:08x}u, (const void *)&{elf_sym} }},")
+    iat_lines.append("};")
+    iat_lines.append(f"const size_t g_lb1_pe_text_trampoline_count = {len(tramp_map)}u;")
+
+    # Emit Lb1RunStaticInitializers(): clean-room native C replay of the retail binary's
+    # .CRT$XCU dynamic global initializers (0x0085011c..0x0085027c GOG, 88 entries).
+    # All addresses are converted through steam_to_target_va() so both Steam and GOG builds match 1:1.
+    def _d(gog_data_va: int) -> str:
+        # GOG .data/.bss is Steam - 0x1000; map via steam_to_target_va(gog + 0x1000).
+        return f"0x{steam_to_target_va(gog_data_va + 0x1000):08x}u"
+
+    def _r(rdata_va: int) -> str:
+        return f"0x{steam_to_target_va(rdata_va):08x}u"
+
+    def _fn(gog_text_va: int, fallback: str) -> str:
+        return tramp_map.get(gog_text_va, fallback)
+
+    ctor_syms_needed = [
+        ("void", "_ZN17PcCfgDefaultsView12FUN_00524140Ev", "void *"),
+        ("void", "_ZN12CD3DCoreInitC1Ev", "void *"),
+        ("void", "_ZN14Unk0051e8b0ObjC1Ev", "void *"),
+        ("void", "_ZN21PC_NATIVE_DEBUG_STATEC1Ev", "void *"),
+        ("void", "_ZN21PC_DEVICE_STATE_CACHE10InvalidateEv", "void *"),
+        ("void", "_ZN11Unk004044203SetEffff", "void *, float, float, float, float"),
+        ("void", "_ZN11Unk004044503SetEffffffffffffffff",
+         "void *, float, float, float, float, float, float, float, float, "
+         "float, float, float, float, float, float, float, float"),
+        ("void", "_ZN10NETMESSAGE11MessageDataC1Ev", "void *"),
+        ("void", "_ZN11Unk00492ab0C1Ev", "void *"),
+        ("void", "_ZN9Unk590590C1Ev", "void *"),
+        ("void", "_ZN7NuMusicC1Ev", "void *"),
+        ("void", "_ZN13Unk672490View2FnEii", "void *, int32_t, int32_t"),
+        ("void", "_ZN5CRC16C1Ev", "void *"),
+        ("void", "_ZN17PC_EFFECT_SURFACEC1Ev", "void *"),
+        ("void", "_ZN16NuPadUnk006d74003SetEii", "void *, int32_t, int32_t"),
+        ("void", "_ZN14Unk_006fdba0_sC1Ev", "void *"),
+        ("void", "_ZN14Zero5_00704280C1Ev", "void *"),
+        ("void", "_ZN11Unk0073a5b04InitEv", "void *"),
+        ("int32_t", "_Z12Unk_0058fdb0PKci", "const char *, int32_t"),
+        ("uint32_t", "_Z13HashStringFNVPKc", "const char *"),
+        ("void", "_ZN9VtblZero4C1Ev", "void *"),
+    ]
+    iat_lines.append("")
+    iat_lines.append("#include <string.h>")
+    if "InitializeCriticalSection" not in declared_iat_targets:
+        iat_lines.append("extern void InitializeCriticalSection(void *cs);")
+    iat_lines.append("void Lb1RunStaticInitializers(void) {")
+    for ret_t, sym_c, arg_t in ctor_syms_needed:
+        iat_lines.append(f"  typedef {ret_t} (*fn_{sym_c})({arg_t});")
+    # Helper macros for typed PE .data/.rdata access
+    iat_lines.append("  #define LB1_F32(va) (*(float *)(uintptr_t)(va))")
+    iat_lines.append("  #define LB1_F64(va) (*(const double *)(uintptr_t)(va))")
+    iat_lines.append("  #define LB1_U32(va) (*(uint32_t *)(uintptr_t)(va))")
+    iat_lines.append("  #define LB1_U8(va)  (*(uint8_t *)(uintptr_t)(va))")
+    iat_lines.append("  #define LB1_PTR(va) ((void *)(uintptr_t)(va))")
+    # [0] 0x84ba90: *(float*)0x9c7fe8 = *(float*)0x93d824 * *(double*)0x8513f0
+    iat_lines.append(f"  LB1_F32({_d(0x9c7fe8)}) = (float)((double)LB1_F32({_d(0x93d824)}) * LB1_F64({_r(0x8513f0)}));")
+    # [1] 0x84bab0: array 0x9c9e7c..0x9c9eb4 from 0x95e728..0x95e734
+    iat_lines.append(f"  {{ uint32_t v28 = LB1_U32({_d(0x95e728)}), v2c = LB1_U32({_d(0x95e72c)}), "
+                     f"v30 = LB1_U32({_d(0x95e730)}), v34 = LB1_U32({_d(0x95e734)});")
+    for off_va, val_name in [
+        (0x9c9e7c, "v34"), (0x9c9e80, "v30"), (0x9c9e84, "v30"),
+        (0x9c9e88, "v28"), (0x9c9e8c, "v28"), (0x9c9e90, "v28"),
+        (0x9c9e94, "v2c"), (0x9c9e98, "v2c"), (0x9c9e9c, "v2c"), (0x9c9ea0, "v2c"),
+        (0x9c9ea4, "v34"), (0x9c9ea8, "v34"), (0x9c9eac, "v34"), (0x9c9eb0, "v34"), (0x9c9eb4, "v34"),
+    ]:
+        iat_lines.append(f"    LB1_U32({_d(off_va)}) = {val_name};")
+    iat_lines.append("  }")
+    # [2] 0x84bb40: NETMESSAGE::MessageData[4] (size 0x4b4) at 0x9ca360
+    iat_lines.append(f"  for (int i = 0; i < 4; ++i) ((fn__ZN10NETMESSAGE11MessageDataC1Ev)&_ZN10NETMESSAGE11MessageDataC1Ev)(LB1_PTR({_d(0x9ca360)} + (uint32_t)i * 0x4b4u));")
+    # [3] 0x84bb70: *(float*)0x9cc0d8 = *(float*)0x943140 + *(float*)0x94313c
+    iat_lines.append(f"  LB1_F32({_d(0x9cc0d8)}) = LB1_F32({_d(0x943140)}) + LB1_F32({_d(0x94313c)});")
+    # [4] 0x84bb90: copy 6 dwords from 0x99d3e8..fc to 0x943cd4..fc (stride 8)
+    for k in range(6):
+        iat_lines.append(f"  LB1_U32({_d(0x943cd4 + k * 8)}) = LB1_U32({_d(0x99d3e8 + k * 4)});")
+    # [5]..[9]: core singletons
+    iat_lines.append(f"  ((fn__ZN17PcCfgDefaultsView12FUN_00524140Ev)&_ZN17PcCfgDefaultsView12FUN_00524140Ev)(LB1_PTR({_d(0x94ac40)}));")
+    iat_lines.append(f"  ((fn__ZN12CD3DCoreInitC1Ev)&_ZN12CD3DCoreInitC1Ev)(LB1_PTR({_d(0x9cf8d0)}));")
+    iat_lines.append(f"  ((fn__ZN14Unk0051e8b0ObjC1Ev)&_ZN14Unk0051e8b0ObjC1Ev)(LB1_PTR({_d(0x9cf888)}));")
+    iat_lines.append(f"  ((fn__ZN21PC_NATIVE_DEBUG_STATEC1Ev)&_ZN21PC_NATIVE_DEBUG_STATEC1Ev)(LB1_PTR({_d(0x9cf380)}));")
+    iat_lines.append(f"  ((fn__ZN21PC_DEVICE_STATE_CACHE10InvalidateEv)&_ZN21PC_DEVICE_STATE_CACHE10InvalidateEv)(LB1_PTR({_d(0x9d5978)}));")
+    # [10] 0x84bc70: InitializeCriticalSection(0x9d5d78)
+    iat_lines.append(f"  if (LB1_U32({_d(0x9e5df0)}) == 0u) {{ InitializeCriticalSection(LB1_PTR({_d(0x9d5d78)})); LB1_U32({_d(0x9e5df0)}) = 1u; }}")
+    # [13..26], [28..41], [74..80]: 5x standard basis vectors + identity matrix
+    basis_sets = [
+        (0xa36530, 0xa36520, 0xa364b0, 0xa36540, 0xa364d0, 0xa364c0, 0xa364e0),
+        (0xa92e90, 0xa92e80, 0xa92e10, 0xa92ea0, 0xa92e30, 0xa92e20, 0xa92e40),
+        (0xa92f30, 0xa92f20, 0xa92eb0, 0xa92f40, 0xa92ed0, 0xa92ec0, 0xa92ee0),
+        (0xa92fd0, 0xa92fc0, 0xa92f50, 0xa92fe0, 0xa92f70, 0xa92f60, 0xa92f80),
+        (0x2a10a00, 0x2a109f0, 0x2a10980, 0x2a10a90, 0x2a109a0, 0x2a10990, 0x2a109b0),
+    ]
+    for vx, vy, vz, vup, vdn, vorg, vmtx in basis_sets:
+        iat_lines.append(f"  ((fn__ZN11Unk004044203SetEffff)&_ZN11Unk004044203SetEffff)(LB1_PTR({_d(vx)}), 1.0f, 0.0f, 0.0f, 1.0f);")
+        iat_lines.append(f"  ((fn__ZN11Unk004044203SetEffff)&_ZN11Unk004044203SetEffff)(LB1_PTR({_d(vy)}), 0.0f, 1.0f, 0.0f, 1.0f);")
+        iat_lines.append(f"  ((fn__ZN11Unk004044203SetEffff)&_ZN11Unk004044203SetEffff)(LB1_PTR({_d(vz)}), 0.0f, 0.0f, 1.0f, 1.0f);")
+        iat_lines.append(f"  ((fn__ZN11Unk004044203SetEffff)&_ZN11Unk004044203SetEffff)(LB1_PTR({_d(vup)}), 0.0f, 1.0f, 0.0f, 1.0f);")
+        iat_lines.append(f"  ((fn__ZN11Unk004044203SetEffff)&_ZN11Unk004044203SetEffff)(LB1_PTR({_d(vdn)}), 0.0f, -1.0f, 0.0f, 1.0f);")
+        iat_lines.append(f"  ((fn__ZN11Unk004044203SetEffff)&_ZN11Unk004044203SetEffff)(LB1_PTR({_d(vorg)}), 0.0f, 0.0f, 0.0f, 1.0f);")
+        iat_lines.append(f"  ((fn__ZN11Unk004044503SetEffffffffffffffff)&_ZN11Unk004044503SetEffffffffffffffff)(LB1_PTR({_d(vmtx)}), "
+                         "1.0f,0.0f,0.0f,0.0f, 0.0f,1.0f,0.0f,0.0f, 0.0f,0.0f,1.0f,0.0f, 0.0f,0.0f,0.0f,1.0f);")
+    # [27] 0x84bfe0: Unk590590(0xa365d8)
+    iat_lines.append(f"  ((fn__ZN9Unk590590C1Ev)&_ZN9Unk590590C1Ev)(LB1_PTR({_d(0xa365d8)}));")
+    # [42] 0x84c310: 2 x 0x320-byte input/pad structs at 0xa93030 (esi=0xa93038)
+    iat_lines.append(f"  for (uint32_t i = 0; i < 2; ++i) {{ uint32_t esi = {_d(0xa93038)} + i * 0x320u;")
+    iat_lines.append(f"    LB1_U32(esi - 8u) = {_r(0x86870c)}; LB1_U8(esi - 4u) = 0; LB1_U32(esi) = 0;")
+    iat_lines.append("    LB1_U8(esi + 0x28u) = 0; LB1_U8(esi + 0x2au) = 1;")
+    iat_lines.append("    LB1_U32(esi + 0x104u) = 0; LB1_U32(esi + 0x108u) = 0; LB1_U32(esi + 0x10cu) = 0;")
+    iat_lines.append("    LB1_U32(esi + 0x290u) = 0; LB1_U8(esi + 0x314u) = 0;")
+    iat_lines.append("    memset(LB1_PTR(esi + 0x110u), 0, 0x180u); memset(LB1_PTR(esi + 0x294u), 0, 0x80u); }")
+    # [43] 0x84c3b0: vtable 0x8686c4 at 0xa93670 & 0xa93688
+    iat_lines.append(f"  LB1_U32({_d(0xa93670)}) = {_r(0x8686c4)}; LB1_U8({_d(0xa93674)}) = 0;")
+    iat_lines.append(f"  LB1_U32({_d(0xa93688)}) = {_r(0x8686c4)}; LB1_U8({_d(0xa9368c)}) = 0;")
+    # [44] 0x84c3d0: copy 6 dwords from 0x99d3e8..fc to 0x95dc84..ac (stride 8)
+    for k in range(6):
+        iat_lines.append(f"  LB1_U32({_d(0x95dc84 + k * 8)}) = LB1_U32({_d(0x99d3e8 + k * 4)});")
+    # [45] 0x84c420: NuMusic(0xa94dc0)
+    iat_lines.append(f"  ((fn__ZN7NuMusicC1Ev)&_ZN7NuMusicC1Ev)(LB1_PTR({_d(0xa94dc0)}));")
+    # [54] 0x84c4c0: *(float*)0xac5f4c = *(float*)0x95ff94 + *(double*)0x851110
+    iat_lines.append(f"  LB1_F32({_d(0xac5f4c)}) = (float)((double)LB1_F32({_d(0x95ff94)}) + LB1_F64({_r(0x851110)}));")
+    # [55] 0x84c4e0: Unk672490View(0xac9d30)
+    iat_lines.append(f"  ((fn__ZN13Unk672490View2FnEii)&_ZN13Unk672490View2FnEii)(LB1_PTR({_d(0xac9d30)}), 0, 15);")
+    iat_lines.append(f"  ((fn__ZN13Unk672490View2FnEii)&_ZN13Unk672490View2FnEii)(LB1_PTR({_d(0xac9d30)}), 1, 15);")
+    iat_lines.append(f"  LB1_F32({_d(0xac9d58)}) = 0.0f; LB1_U32({_d(0xac9d5c)}) = 0; LB1_U32({_d(0xac9d60)}) = 0;")
+    iat_lines.append(f"  LB1_U32({_d(0xac9d70)}) = 0; LB1_U32({_d(0xac9d74)}) = 0; LB1_U32({_d(0xac9dac)}) = 0;")
+    # [56] 0x84c530
+    iat_lines.append(f"  LB1_F32({_d(0x962870)}) = LB1_F32({_d(0xaca7c0)});")
+    iat_lines.append(f"  LB1_F32({_d(0x962874)}) = LB1_F32({_d(0x96296c)});")
+    iat_lines.append(f"  LB1_F32({_d(0x962878)}) = LB1_F32({_d(0x962970)});")
+    iat_lines.append(f"  LB1_F32({_d(0x96287c)}) = LB1_F32({_d(0x962974)});")
+    iat_lines.append(f"  LB1_F32({_d(0x962880)}) = LB1_F32({_d(0x962978)});")
+    iat_lines.append(f"  LB1_U8({_d(0x962862)}) = LB1_U8({_d(0x962968)}); LB1_U8({_d(0x962863)}) = LB1_U8({_d(0x962969)});")
+    iat_lines.append(f"  LB1_U8({_d(0x962864)}) = LB1_U8({_d(0x96296a)}); LB1_U8({_d(0x962865)}) = LB1_U8({_d(0x96296b)});")
+    iat_lines.append(f"  LB1_U8({_d(0x962866)}) = LB1_U8({_d(0xaca7bc)});")
+    # [57] 0x84c5b0
+    iat_lines.append(f"  memcpy(LB1_PTR({_d(0xaca6f0)}), LB1_PTR({_d(0x962900)}), 16u);")
+    iat_lines.append(f"  memcpy(LB1_PTR({_d(0xaca700)}), LB1_PTR({_d(0x962900)}), 16u);")
+    # [58..62] 0x84c600..40
+    for dst_va in (0xad0fd8, 0xad0fdc, 0xad0fd0, 0xad0fd4, 0xad0fe0):
+        iat_lines.append(f"  LB1_U32({_d(dst_va)}) = LB1_U32({_d(0x96696c)});")
+    # [63] 0x84c650: CRC16(0xad3030)
+    iat_lines.append(f"  ((fn__ZN5CRC16C1Ev)&_ZN5CRC16C1Ev)(LB1_PTR({_d(0xad3030)}));")
+    # [66..67] 0x84c680/a0: PC_EFFECT_SURFACE at 0x29dcdd0 & 0x29dcd94
+    iat_lines.append(f"  ((fn__ZN17PC_EFFECT_SURFACEC1Ev)&_ZN17PC_EFFECT_SURFACEC1Ev)(LB1_PTR({_d(0x29dcdd0)}));")
+    iat_lines.append(f"  ((fn__ZN17PC_EFFECT_SURFACEC1Ev)&_ZN17PC_EFFECT_SURFACEC1Ev)(LB1_PTR({_d(0x29dcd94)}));")
+    # [68] 0x84c6c0: Post-filter VirtualStackAllocator(0x29f3648, buf=0x29ecfa0, size=0x800)
+    iat_lines.append(f"  ((fn__ZN16NuPadUnk006d74003SetEii)&_ZN16NuPadUnk006d74003SetEii)(LB1_PTR({_d(0x29f3648)}), (int32_t){_d(0x29ecfa0)}, 0x800);")
+    # [69] 0x84c6e0: Unk_006fdba0_s[256] (size 0xc) at 0x29f72f0
+    iat_lines.append(f"  for (int i = 0; i < 256; ++i) ((fn__ZN14Unk_006fdba0_sC1Ev)&_ZN14Unk_006fdba0_sC1Ev)(LB1_PTR({_d(0x29f72f0)} + (uint32_t)i * 0xcu));")
+    # [70] 0x84c710: Zero5_00704280[2] (size 0xa0) at 0x9a6340 + floats
+    iat_lines.append(f"  for (int i = 0; i < 2; ++i) ((fn__ZN14Zero5_00704280C1Ev)&_ZN14Zero5_00704280C1Ev)(LB1_PTR({_d(0x9a6340)} + (uint32_t)i * 0xa0u));")
+    iat_lines.append(f"  LB1_F32({_d(0x9a6488)}) = LB1_F32({_r(0x851124)}); LB1_F32({_d(0x9a648c)}) = LB1_F32({_r(0x8514d0)});")
+    iat_lines.append(f"  LB1_U32({_d(0x9a6480)}) = 0; LB1_U32({_d(0x9a6484)}) = 0;")
+    # [71] 0x84c760: Unk0073a5b0[20] (size 0x12f0) at 0x29f7ef0
+    iat_lines.append(f"  for (int i = 0; i < 20; ++i) ((fn__ZN11Unk0073a5b04InitEv)&_ZN11Unk0073a5b04InitEv)(LB1_PTR({_d(0x29f7ef0)} + (uint32_t)i * 0x12f0u));")
+    # [72..73] 0x84c790/b0: job_occlusion registration (0x73bbc0 Steam / 0x73bb90 GOG)
+    iat_lines.append(f"  LB1_U32({_d(0x29f72a4)}) = (uint32_t)((fn__Z12Unk_0058fdb0PKci)&_Z12Unk_0058fdb0PKci)((const char *)LB1_PTR({_r(0x897ee0)}), (int32_t)0x{steam_to_target_va(0x73bbc0):08x}u);")
+    iat_lines.append(f"  LB1_U32({_d(0x29f457c)}) = ((fn__Z13HashStringFNVPKc)&_Z13HashStringFNVPKc)((const char *)LB1_PTR({_r(0x897ee0)}));")
+    # [81] 0x84c960: Unk00492ab0[8] (size 0x10) at 0x2a10a10
+    iat_lines.append(f"  for (int i = 0; i < 8; ++i) ((fn__ZN11Unk00492ab0C1Ev)&_ZN11Unk00492ab0C1Ev)(LB1_PTR({_d(0x2a10a10)} + (uint32_t)i * 0x10u));")
+    # [83] 0x84c990: VtblZero4 + vtables at 0x2a116a8
+    iat_lines.append(f"  ((fn__ZN9VtblZero4C1Ev)&_ZN9VtblZero4C1Ev)(LB1_PTR({_d(0x2a116a8)}));")
+    iat_lines.append(f"  LB1_U32({_d(0x2a116a8)}) = {_r(0x90ad0c)}; LB1_U32({_d(0x2a116b8)}) = {_r(0x90a690)};")
+    iat_lines.append(f"  LB1_F32({_d(0x2a116bc)}) = 1.0f; LB1_U32({_d(0x2a116c0)}) = 1u;")
+    iat_lines.append(f"  LB1_U32({_d(0x2a116c8)}) = 0; LB1_U32({_d(0x2a116d8)}) = 0;")
+    iat_lines.append(f"  LB1_U32({_d(0x2a12bdc)}) = 0; LB1_U32({_d(0x2a12be0)}) = 0; LB1_U32({_d(0x2a12be4)}) = 0;")
+    # [87] 0x84ca20: zero 256 x 12-byte pairs at 0x2a131b4
+    iat_lines.append(f"  for (uint32_t i = 0; i < 256; ++i) {{ LB1_U32({_d(0x2a131b4)} + i * 12u) = 0; LB1_U32({_d(0x2a131b4)} + i * 12u + 4u) = 0; }}")
+    iat_lines.append("  #undef LB1_F32")
+    iat_lines.append("  #undef LB1_F64")
+    iat_lines.append("  #undef LB1_U32")
+    iat_lines.append("  #undef LB1_U8")
+    iat_lines.append("  #undef LB1_PTR")
+    iat_lines.append("}")
+
     (out_dir / "lb1_symbol_bridge.S").write_text("\n".join(asm_lines), encoding="utf-8")
     (out_dir / "lb1_data_aliases.inc").write_text("\n".join(data_alias_lines) + "\n", encoding="utf-8")
     (out_dir / "lb1_iat_and_traps.c").write_text("\n".join(iat_lines) + "\n", encoding="utf-8")
+    if extra_defsym_flags:
+        lf_path = out_dir / "lb1_link_flags.txt"
+        existing_lf = lf_path.read_text(encoding="utf-8").splitlines() if lf_path.exists() else []
+        existing_lf = [ln for ln in existing_lf if not ln.startswith("-Wl,--defsym=")]
+        lf_path.write_text("\n".join(existing_lf + sorted(set(extra_defsym_flags))) + "\n", encoding="utf-8")
 
     report = {
         "build_id": build_id,
