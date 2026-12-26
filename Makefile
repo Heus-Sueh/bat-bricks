@@ -1,7 +1,7 @@
 # bat-bricks canonical build & verification gates (rea-research)
 
 PYTHON ?= python3
-GAME_DIR ?= $(or $(BAT_BRICKS_GAME_DIR),orig)
+GAME_DIR ?= $(or $(BAT_BRICKS_GAME_DIR),$(if $(wildcard orig),orig,$(if $(wildcard game_files),game_files,orig)))
 ANDROID_NDK_HOME ?= $(shell ls -d $(HOME)/Android/Sdk/ndk/* 2>/dev/null | sort -Vr | head -n 1)
 
 .PHONY: all verify audit gen build-linux32 build-linux64 build-android-native test-linux32 test-linux64 check clean
@@ -15,7 +15,7 @@ audit:
 	$(PYTHON) tools/link_bridge.py --audit --generate-prelude
 
 gen: verify
-	$(PYTHON) tools/link_bridge.py --generate --exe "$(GAME_DIR)/LEGOBatman.exe" --out-dir build/generated
+	$(PYTHON) tools/link_bridge.py --generate --game-dir "$(GAME_DIR)" --out-dir build/generated
 
 build-linux32:
 	cmake --preset linux-x86-release

@@ -4,13 +4,13 @@ Maintained per `recomp-research` and `rea-research` standards. Every claim must 
 
 ## Binary Identity (`Confirmed`)
 
-| Field | Value | Provenance |
-|---|---|---|
-| Binary | `LEGOBatman.exe` (Steam app `21000`, build `19129138`, 2025-07-04 re-link) | `wasdhjklxyz/lb1/docs/recon.md`, `.recomp.json` |
-| SHA-1 | `ed6c37c5b896c0b91d90ebeebfe770c9a9630d32` | `wasdhjklxyz/lb1/.recomp.json` |
-| Image Base / Entry | `0x00400000` / `0x0073d6d3` (GUI 4.0, relocs stripped) | `wasdhjklxyz/lb1/docs/recon.md` |
-| Toolchain | Visual C++ 2005 SP1 (VC8 `14.00.50727.762`), `/MT`, no LTCG, x87 FP | `wasdhjklxyz/lb1/docs/recon.md` |
-| Sections | `.text` `0x401000` (4.3 MB), `.rdata` `0x850000` (930 KB), `.data`/`.bss` `0x934000` (34 MB virtual) | `wasdhjklxyz/lb1/docs/recon.md` |
+| Field | Steam (`steam-2025-relink`) | GOG (`gog-2008`) | Provenance |
+|---|---|---|---|
+| Binary | `LEGOBatman.exe` (Steam app `21000`, build `19129138`, 2025-07-04 re-link) | `LEGOBatman.exe` / `LEGOBatmanGOG.exe` (2008-09-05 unpacked build) | `wasdhjklxyz/lb1/docs/recon.md`, `orig/checksum.sha1` |
+| SHA-1 | `ed6c37c5b896c0b91d90ebeebfe770c9a9630d32` | `858365b6a2704fb6b50fe9a86e59e796caf534b1` | `wasdhjklxyz/lb1/orig/checksum.sha1`, local `sha1sum` |
+| Image Base / Entry | `0x00400000` / `0x0073d6d3` (GUI 4.0, relocs stripped) | `0x00400000` / `0x0073d6a3` (GUI 4.0, relocs stripped) | `lb1/docs/recon.md`, PE header inspection |
+| Toolchain | Visual C++ 2005 SP1 (VC8 `14.00.50727.762`), `/MT`, no LTCG, x87 FP | Visual C++ 2005 SP1 (VC8), `/MT`, no LTCG, x87 FP (`#ifdef LB1_GOG` for 9 differing functions) | `lb1/docs/recon.md`, `lb1/tools/symbols/gog.tsv` |
+| Sections | `.text` `0x401000`, `.rdata` `0x850000`, `.data`/`.bss` `0x934000` | `.text` `0x401000`, `.rdata` `0x850000`, `.data`/`.bss` `0x933000` | `lb1/docs/recon.md`, PE header inspection |
 
 ## Platform & External API Boundaries (`Confirmed`)
 

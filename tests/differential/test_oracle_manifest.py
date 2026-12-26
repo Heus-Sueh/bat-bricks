@@ -18,8 +18,18 @@ def write_ppm(path: pathlib.Path, rgb: bytes) -> None:
 
 def main() -> int:
     manifest = json.loads((ROOT / "docs" / "binary-manifest.json").read_text(encoding="utf-8"))
-    builds = manifest.get("accepted_builds", [])
-    assert builds and builds[0]["sha1"] == "ed6c37c5b896c0b91d90ebeebfe770c9a9630d32"
+    builds = {b["id"]: b for b in manifest.get("accepted_builds", [])}
+    assert builds.get("steam-2025-relink", {}).get("sha1") == "ed6c37c5b896c0b91d90ebeebfe770c9a9630d32"
+    assert builds.get("gog-2008", {}).get("sha1") == "858365b6a2704fb6b50fe9a86e59e796caf534b1"
+    assert "LB1_GOG" in builds["gog-2008"].get("preprocessor_defines", [])
+
+    # Cross-check manifest against upstream third_party/lb1/orig/checksum.sha1.
+    upstream_checksums = ROOT / "third_party" / "lb1" / "orig" / "checksum.sha1"
+    manifest_sha1s = {b["sha1"].lower() for b in builds.values()}
+    for line in upstream_checksums.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            sha1 = line.split()[0].lower()
+            assert sha1 in manifest_sha1s, f"Upstream lb1 SHA-1 {sha1} missing from binary-manifest.json"
 
     # Negative + positive control for Recipe 4 pixel_gate.py using synthetic *.oracle.ppm fixtures.
     with tempfile.TemporaryDirectory() as tmp:

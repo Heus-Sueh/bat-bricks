@@ -8,7 +8,7 @@ Read `docs/STATUS.md`, `docs/QUEUE.md`, and `docs/binary-manifest.json` before s
 
 ## 0. Gate 0 — Owner-Approved Architecture Lock
 
-- **Target**: *LEGO Batman: The Videogame* (2008, PC Steam release, `LEGOBatman.exe` SHA-1 `ed6c37c5b896c0b91d90ebeebfe770c9a9630d32`).
+- **Target**: *LEGO Batman: The Videogame* (2008, PC Steam `ed6c37c5b896c0b91d90ebeebfe770c9a9630d32` & GOG `858365b6a2704fb6b50fe9a86e59e796caf534b1`).
 - **Locked Architecture**: **1:1 Source Port of `wasdhjklxyz/lb1` (GPL-3.0)** + **Deterministic Link Bridge** + **Clean Platform Boundary (`src/port/`)** targeting **Linux (`x86-32` baseline → `x86_64`)** and **Android (`arm64-v8a`, Vulkan 1.1+)**.
   - **Game Logic (`third_party/lb1`)**: Read-only upstream submodule. **Never** rewrite gameplay, physics, AI, animation, or level scripts by hand.
   - **Link Bridge (`tools/link_bridge.py`)**: Deterministically synthesizes missing `.rdata`/`.data`/`.bss` definitions and symbol aliases into `build/generated/` (gitignored) from the user's verified retail `LEGOBatman.exe` + `lb1` symbol tables.
@@ -20,7 +20,7 @@ Read `docs/STATUS.md`, `docs/QUEUE.md`, and `docs/binary-manifest.json` before s
 
 ## 1. Non-Negotiable Copyright, License & Clean-Room Rules
 
-1. **Zero Copyrighted Bytes in Git**: Never commit `.exe`, `.dll`, `.DAT`, `.BIK`, `.ogg`, `Audio/`, `Movies/`, `orig/`, or `build/generated/`.
+1. **Zero Copyrighted Bytes in Git**: Never commit `.exe`, `.dll`, `.DAT`, `.BIK`, `.ogg`, `Audio/`, `Movies/`, `orig/`, `game_files/`, or `build/generated/`.
 2. **Read Retail Media In Place**: Verify user-supplied files via `tools/verify_assets.py` against `docs/binary-manifest.json`; refuse unknown builds with their observed SHA-1.
 3. **Outside This Repo Is Read-Only**: Never modify user game directories, Steam installs, or sibling repos.
 4. **License Integrity**: `bat-bricks` is **GNU GPL v3** (matching `wasdhjklxyz/lb1`). Keep all third-party licenses compatible and attributed.

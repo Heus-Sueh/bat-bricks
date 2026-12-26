@@ -10,7 +10,7 @@
 The project follows the strict **1:1 anti-drift** and **oracle-first (`M0 → M5`)** engineering discipline of [`akitaonrails/rea-research`](https://github.com/akitaonrails/rea-research): **zero gameplay, physics, AI, or level logic is rewritten by hand** — all port effort lives exclusively at the deterministic link boundary and OS/graphics/audio/video/input layers.
 
 > [!IMPORTANT]
-> **Legal & Clean-Room Notice**: This repository contains **zero** copyrighted game code, binaries, or assets. You must provide your own legally purchased **Steam PC** copy of *LEGO Batman: The Videogame* (`LEGOBatman.exe`, `*.DAT`, `Audio/`, `Movies/`). `bat-bricks` is an independent preservation and portability project and is not affiliated with, endorsed by, or sponsored by TT Games, Warner Bros., DC, or the LEGO Group.
+> **Legal & Clean-Room Notice**: This repository contains **zero** copyrighted game code, binaries, or assets. You must provide your own legally purchased **Steam** or **GOG** PC copy of *LEGO Batman: The Videogame* (`LEGOBatman.exe`, `*.DAT`, `Audio/`, `Movies/`). `bat-bricks` is an independent preservation and portability project and is not affiliated with, endorsed by, or sponsored by TT Games, Warner Bros., DC, or the LEGO Group.
 
 ---
 
@@ -21,8 +21,8 @@ Current live counters and blockers are tracked in [`docs/STATUS.md`](docs/STATUS
 | Gate | Milestone | Status | Notes |
 |---|---|---|---|
 | **M0** | Clean-Room Repo, Manifest & Anti-Drift Gates | ✅ `VERIFIED` | `AGENTS.md`, `binary-manifest.json`, `check_no_drift.py`, `verify_assets.py` |
-| **M1** | `lb1` Submodule, Link Bridge & Core Port | ✅ `VERIFIED` | `lb1@f642541a`, `link_bridge.py`, Linux `x86-32` & `x86_64` (4/4 unit tests), Android `arm64-v8a` `libbatbricks.so` |
-| **M2** | Retail Link-Up, `.DAT` Integrity Oracle & Headless Boot | ⏳ `NEXT` | Requires user-supplied `LEGOBatman.exe` + `*.DAT` via `BAT_BRICKS_GAME_DIR` |
+| **M1** | `lb1` Submodule, Link Bridge & Core Port | ✅ `VERIFIED` | `lb1@e6298506` (100% matched, Steam + GOG), `link_bridge.py`, Linux `x86-32` & `x86_64` (4/4 unit tests), Android `arm64-v8a` `libbatbricks.so` |
+| **M2** | Retail Link-Up, `.DAT` Integrity Oracle & Headless Boot | 🔄 `IN_PROGRESS` | `make verify && make gen` green on GOG (`858365b6...`); linking `lb1` TUs & `.DAT` oracle next |
 | **M3** | D3D9 → Vulkan 1.1 (`dxvk-native` + `vkd3d-shader`) & 1× Pixel Gate | ⬜ `PENDING` | `pixel_gate.py` verified; awaits `dxvk-native`/`vkd3d-shader` integration & `S-01..S-10` |
 | **M4** | Full 64-bit Port (`x86_64` + Android `arm64-v8a` APK) & 32v64 Lockstep | 🟡 `PARTIAL` | `NuArena`/`NuPtr32` + NDK `libbatbricks.so` green; full game lockstep & APK pending M2–M3 |
 | **M5** | Opt-In Modernizations (`OFF == 1:1` identical) | ⬜ `PENDING` | `PortOptions` config ready; runtime hooks behind A/B switches after M3–M4 |
@@ -45,7 +45,7 @@ flowchart LR
 
 | Path | Responsibility |
 |---|---|
-| `third_party/lb1/` | Read-only upstream submodule of [`wasdhjklxyz/lb1`](https://github.com/wasdhjklxyz/lb1) (GPL-3.0, 99.23% byte-matched). Never edited by hand. |
+| `third_party/lb1/` | Read-only upstream submodule of [`wasdhjklxyz/lb1`](https://github.com/wasdhjklxyz/lb1) (GPL-3.0, 100% byte-matched, Steam + GOG). Never edited by hand. |
 | `tools/link_bridge.py` | Audits `lb1` symbol tables (`tools/symbols/*.tsv`), generates VC8→Clang/GCC prelude, and synthesizes missing `.rdata`/`.data` definitions from a SHA-1-verified `LEGOBatman.exe` into `build/generated/`. |
 | `src/port/memory/` | 32-bit generational `HandleTable` (eliminates 64-bit host pointer truncation) and `NuArena` + `NuPtr32<T>` / `NuVariPtr32` (preserves exact 4-byte NuCore struct offsets and `.gsc`/`.ghg` pointer fixups on `x86_64` and `arm64-v8a`). |
 | `src/port/vfs/` | Case-insensitive Virtual Filesystem normalizing Windows `\` paths and drive prefixes, mounting retail media read-only and writing saves atomically to user storage. |
@@ -61,13 +61,13 @@ flowchart LR
 
 ## Required Game Files
 
-Only the **Steam PC release** (`LEGOBatman.exe`, 2025-07-04 unpacked re-link, Steam App `21000`) pinned in [`docs/binary-manifest.json`](docs/binary-manifest.json) is supported:
+Both the **Steam PC** (2025-07-04 unpacked re-link, Steam App `21000`) and **GOG PC** (2008-09-05 unpacked build) releases pinned in [`docs/binary-manifest.json`](docs/binary-manifest.json) are supported:
 
-- `LEGOBatman.exe` — SHA-1 `ed6c37c5b896c0b91d90ebeebfe770c9a9630d32`
+- `LEGOBatman.exe` — Steam SHA-1 `ed6c37c5b896c0b91d90ebeebfe770c9a9630d32` **or** GOG SHA-1 `858365b6a2704fb6b50fe9a86e59e796caf534b1`
 - `GAME.DAT`, `HERO1.DAT`, `HERO2.DAT`, `HERO3.DAT`, `VILLAIN1.DAT`, `VILLAIN2.DAT`, `VILLAIN3.DAT`
 - `Audio/` and `Movies/`
 
-> Proprietary Windows DLLs (`binkw32.dll`, `d3dx9_35.dll`, `GameExplorerHelper.dll`) are **not** required.
+> Proprietary Windows DLLs (`binkw32.dll`, `d3dx9_35.dll`, `GameExplorerHelper.dll`, `goggame-1423058542.dll`) are **not** required.
 
 ---
 
@@ -103,7 +103,7 @@ make build-android-native  # Cross-compile libbatbricks.so for Android arm64-v8a
 ### Verify Retail Files & Generate Link Bridge
 
 ```bash
-# Point to your legally owned Steam install directory (read-only)
+# Point to your legally owned Steam or GOG install directory (read-only)
 export BAT_BRICKS_GAME_DIR="/path/to/LEGO Batman"
 
 make verify   # Verifies SHA-1 & required .DAT/Audio/Movies against docs/binary-manifest.json

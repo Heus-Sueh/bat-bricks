@@ -6,12 +6,12 @@ Work strictly top-to-bottom. Each item must have a concrete, automated verificat
 - [x] Initialize Git repository, GPL-3.0 `LICENSE`, strict `.gitignore`, `AGENTS.md`, `docs/binary-manifest.json`, `tools/check_no_drift.py`, and `tools/verify_assets.py` — **Gate**: `python3 tools/check_no_drift.py --sim-dir src --diff-test-dir tests/differential --queue docs/QUEUE.md` exits `0`.
 
 ## M1 — Upstream `lb1`, Link Bridge & Core Port Infrastructure
-- [x] Pin `third_party/lb1` submodule (`f642541a`) and implement `tools/link_bridge.py` (`--audit` + `--generate-prelude` + `--generate` modes) — **Gate**: `python3 tools/link_bridge.py --audit` reports exact `lb1` symbol gap from `tools/symbols/*.tsv` with exit `0`.
+- [x] Pin `third_party/lb1` submodule (`e6298506`, Steam + GOG) and implement `tools/link_bridge.py` (`--audit` + `--generate-prelude` + `--generate` modes) — **Gate**: `python3 tools/link_bridge.py --audit` reports exact `lb1` symbol gap from `tools/symbols/*.tsv` with exit `0`.
 - [x] Implement core `src/port/` libraries (`HandleTable`, `NuArena`/`NuPtr32`, Case-Insensitive VFS, `PortOptions`, Win32 queue & gamepad mapper, SDL3 platform host, DirectSound8 shim, FFmpeg Bink player) and `CMakePresets.json` — **Gate**: `linux-x86` (`-m32`) AND `linux-x86_64` builds pass `ctest --output-on-failure` with `0` failures.
 - [x] Scaffold `android/` Gradle/NDK `arm64-v8a` project and verify cross-compilation of `bat_bricks_port_core` + `libbatbricks.so` with Android NDK CMake toolchain — **Gate**: `cmake --preset android-arm64-release && cmake --build --preset android-arm64-release` exits `0`.
 
 ## M2 — Retail Link-Up, `.DAT` Self-Checking Oracle & Headless Boot (Requires Retail Files)
-- [ ] Supply `orig/LEGOBatman.exe` (SHA-1 `ed6c37c5...`) + `.DAT`/`Audio`/`Movies` via `BAT_BRICKS_GAME_DIR` and pass `make verify && make gen` — **Gate**: `tools/verify_assets.py` exits `0` and `build/generated/` synthesizes cleanly.
+- [x] Supply retail `LEGOBatman.exe` (Steam `ed6c37c5...` or GOG `858365b6...`) + `.DAT`/`Audio`/`Movies` via `BAT_BRICKS_GAME_DIR` / `game_files/` and pass `make verify && make gen` — **Gate**: `tools/verify_assets.py` exits `0` and `build/generated/` synthesizes cleanly.
 - [ ] Compile & link `third_party/lb1/src/{nu2api,gameapi,batman}` against `build/generated/` + `src/port/` on `linux-x86-release` (`-m32`) — **Gate**: executable links with `0` unresolved symbols and reaches `NuMain` entry.
 - [ ] Run Recipe 3 `.DAT`/`.gsc`/`.an3` archive integrity oracle across all 7 `.DAT` files — **Gate**: 100% file decompression & SHA-256 parity.
 

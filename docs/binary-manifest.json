@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "title": "LEGO Batman: The Videogame (PC - Steam)",
+  "title": "LEGO Batman: The Videogame (PC - Steam / GOG)",
   "upstream_decomp": "https://github.com/wasdhjklxyz/lb1",
   "accepted_builds": [
     {
@@ -10,6 +10,34 @@
       "sha1": "ed6c37c5b896c0b91d90ebeebfe770c9a9630d32",
       "image_base": "0x00400000",
       "entry_point": "0x0073d6d3",
+      "preprocessor_defines": [],
+      "required_archives": [
+        "GAME.DAT",
+        "HERO1.DAT",
+        "HERO2.DAT",
+        "HERO3.DAT",
+        "VILLAIN1.DAT",
+        "VILLAIN2.DAT",
+        "VILLAIN3.DAT"
+      ],
+      "required_dirs": [
+        "Audio",
+        "Movies"
+      ]
+    },
+    {
+      "id": "gog-2008",
+      "description": "GOG PC release (unpacked 2008-09-05 original build, VC8 SP1)",
+      "exe_name": "LEGOBatman.exe",
+      "alt_exe_names": [
+        "LEGOBatmanGOG.exe"
+      ],
+      "sha1": "858365b6a2704fb6b50fe9a86e59e796caf534b1",
+      "image_base": "0x00400000",
+      "entry_point": "0x0073d6a3",
+      "preprocessor_defines": [
+        "LB1_GOG"
+      ],
       "required_archives": [
         "GAME.DAT",
         "HERO1.DAT",
@@ -28,6 +56,7 @@
   "excluded_files": [
     "binkw32.dll",
     "d3dx9_35.dll",
-    "GameExplorerHelper.dll"
+    "GameExplorerHelper.dll",
+    "goggame-1423058542.dll"
   ]
 }
