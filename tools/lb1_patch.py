@@ -431,6 +431,24 @@ PATCHES: dict[str, list[tuple[str, str]]] = {
             "/* MSVC8 STL internal instantiation omitted on libstdc++ */\n",
         ),
     ],
+    "nu2api/nucore/implode_unk.cpp": [
+        # ImplodeInitGetBits() calls ImplodeFillBuf(0x20) with implode_bitbuf=0, subbitbuf=0, bitcount=0.
+        # Under Clang -O1, shifting a 32-bit unsigned int by 32 is UB (folded to poison), leaving
+        # implode_bitbuf uninitialized and causing ImplodeMakeTable("Bad table") on every LZ2K stream.
+        (
+            "void ImplodeFillBuf(int count) {\n"
+            "  implode_bitbuf <<= count;\n"
+            "\n"
+            "  while (count > bitcount) {\n"
+            "    implode_bitbuf |= subbitbuf << (count -= bitcount);\n",
+            "void ImplodeFillBuf(int count) {\n"
+            "  implode_bitbuf = (count >= 32) ? 0u : (implode_bitbuf << count);\n"
+            "\n"
+            "  while (count > (int)bitcount) {\n"
+            "    count -= (int)bitcount;\n"
+            "    implode_bitbuf |= (count >= 32) ? 0u : (subbitbuf << count);\n",
+        ),
+    ],
 }
 
 

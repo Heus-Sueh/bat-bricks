@@ -13,7 +13,7 @@ Work strictly top-to-bottom. Each item must have a concrete, automated verificat
 ## M2 — Retail Link-Up, `.DAT` Self-Checking Oracle & Headless Boot (Requires Retail Files)
 - [x] Supply retail `LEGOBatman.exe` (Steam `ed6c37c5...` or GOG `858365b6...`) + `.DAT`/`Audio`/`Movies` via `BAT_BRICKS_GAME_DIR` / `game_files/` and pass `make verify && make gen` — **Gate**: `tools/verify_assets.py` exits `0` and `build/generated/` synthesizes cleanly.
 - [x] Compile & link `third_party/lb1/src/{nu2api,gameapi,batman}` against `build/generated/` + `src/port/` on `linux-x86-release` (`-m32`) — **Gate**: executable links with `0` unresolved symbols and reaches `NuMain` entry.
-- [ ] Run Recipe 3 `.DAT`/`.gsc`/`.an3` archive integrity oracle across all 7 `.DAT` files — **Gate**: 100% file decompression & SHA-256 parity.
+- [x] Run Recipe 3 `.DAT`/`.gsc`/`.an3` archive integrity oracle across all 7 `.DAT` files — **Gate**: 100% file decompression & SHA-256 parity.
 
 ## M3 — Graphics Bring-Up (`dxvk-native` + `vkd3d-shader`) & 1× Pixel Gate
 - [ ] Vendor/build `dxvk-native` and `vkd3d-shader` and compile 100% of embedded HLSL SM1–3 shaders from `.rdata` — **Gate**: `test_hlsl_compile_all` reports `0` shader compilation failures.

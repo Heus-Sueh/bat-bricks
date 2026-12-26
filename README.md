@@ -22,7 +22,7 @@ Current live counters and blockers are tracked in [`docs/STATUS.md`](docs/STATUS
 |---|---|---|---|
 | **M0** | Clean-Room Repo, Manifest & Anti-Drift Gates | ✅ `VERIFIED` | `AGENTS.md`, `binary-manifest.json`, `check_no_drift.py`, `verify_assets.py` |
 | **M1** | `lb1` Submodule, Link Bridge & Core Port | ✅ `VERIFIED` | `lb1@e6298506` (100% matched, Steam + GOG), `link_bridge.py`, Linux `x86-32` & `x86_64` (4/4 unit tests), Android `arm64-v8a` `libbatbricks.so` |
-| **M2** | Retail Link-Up, `.DAT` Integrity Oracle & Headless Boot | 🔄 `IN_PROGRESS` | `make verify && make gen` green on GOG (`858365b6...`); linking `lb1` TUs & `.DAT` oracle next |
+| **M2** | Retail Link-Up, `.DAT` Integrity Oracle & Headless Boot | ✅ `VERIFIED` | `make verify && make gen` PASS on GOG (`858365b6...`); 350/350 `lb1` TUs linked (`0` unresolved, reaches `WinMain`→`Batte_main`); Recipe 3 `.DAT` oracle 10,645/10,645 files (7/7 archives, 6.99 GiB) 1:1 SHA-256 parity |
 | **M3** | D3D9 → Vulkan 1.1 (`dxvk-native` + `vkd3d-shader`) & 1× Pixel Gate | ⬜ `PENDING` | `pixel_gate.py` verified; awaits `dxvk-native`/`vkd3d-shader` integration & `S-01..S-10` |
 | **M4** | Full 64-bit Port (`x86_64` + Android `arm64-v8a` APK) & 32v64 Lockstep | 🟡 `PARTIAL` | `NuArena`/`NuPtr32` + NDK `libbatbricks.so` green; full game lockstep & APK pending M2–M3 |
 | **M5** | Opt-In Modernizations (`OFF == 1:1` identical) | ⬜ `PENDING` | `PortOptions` config ready; runtime hooks behind A/B switches after M3–M4 |

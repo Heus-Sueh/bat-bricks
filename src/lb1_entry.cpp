@@ -1,14 +1,19 @@
 #include "port/config/port_options.hpp"
 #include "port/memory/nu_arena.hpp"
 #include "port/vfs/vfs.hpp"
+#include "port/win32/compat_include/windows.h"
 #include "port/win32/win32_api_shim.hpp"
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 extern "C" {
 extern const char g_lb1_build_id[];
@@ -16,9 +21,227 @@ int32_t __attribute__((stdcall)) FUN_00527f80(void *hinst, void *prev, char *cmd
 void FUN_00401668(void *argc_like, void *argv_like);
 }
 
+// Compiled decompiled lb1 LZ2K functions (third_party/lb1/src/nu2api/nucore/implode_unk.cpp)
+int ExplodeBufferSize(char *buf);
+int ExplodeCompressedSize(char *buf);
+int ExplodeBufferNoHeader(char *in_buf, char *out_buf, int compressed_size, int orig_size);
+
+namespace {
+
+class Sha256 {
+public:
+  Sha256() { Reset(); }
+  void Reset() {
+    h_ = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+          0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
+    total_ = 0;
+    blen_ = 0;
+  }
+  void Update(const uint8_t *p, size_t n) {
+    total_ += n;
+    size_t i = 0;
+    if (blen_ > 0) {
+      while (i < n && blen_ < 64) buf_[blen_++] = p[i++];
+      if (blen_ == 64) { Compress(buf_.data()); blen_ = 0; }
+    }
+    while (i + 64 <= n) { Compress(p + i); i += 64; }
+    while (i < n) buf_[blen_++] = p[i++];
+  }
+  std::string FinalHex() {
+    const uint64_t bits = total_ * 8ULL;
+    buf_[blen_++] = 0x80u;
+    if (blen_ > 56) {
+      while (blen_ < 64) buf_[blen_++] = 0;
+      Compress(buf_.data());
+      blen_ = 0;
+    }
+    while (blen_ < 56) buf_[blen_++] = 0;
+    for (int s = 56; s >= 0; s -= 8) buf_[blen_++] = static_cast<uint8_t>((bits >> s) & 0xFFu);
+    Compress(buf_.data());
+    blen_ = 0;
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out(64, '0');
+    for (size_t i = 0; i < 8; ++i)
+      for (int b = 0; b < 8; ++b)
+        out[i * 8 + b] = kHex[(h_[i] >> (28 - b * 4)) & 0xFu];
+    return out;
+  }
+
+private:
+  static constexpr uint32_t Rotr(uint32_t x, uint32_t n) { return (x >> n) | (x << (32u - n)); }
+  void Compress(const uint8_t *blk) {
+    static constexpr uint32_t kK[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u};
+    uint32_t w[64];
+    for (int i = 0; i < 16; ++i)
+      w[i] = (uint32_t(blk[i * 4]) << 24) | (uint32_t(blk[i * 4 + 1]) << 16) |
+             (uint32_t(blk[i * 4 + 2]) << 8) | uint32_t(blk[i * 4 + 3]);
+    for (int i = 16; i < 64; ++i) {
+      const uint32_t s0 = Rotr(w[i - 15], 7) ^ Rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+      const uint32_t s1 = Rotr(w[i - 2], 17) ^ Rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = h_[0], b = h_[1], c = h_[2], d = h_[3], e = h_[4], f = h_[5], g = h_[6], h = h_[7];
+    for (int i = 0; i < 64; ++i) {
+      const uint32_t S1 = Rotr(e, 6) ^ Rotr(e, 11) ^ Rotr(e, 25);
+      const uint32_t ch = (e & f) ^ ((~e) & g);
+      const uint32_t t1 = h + S1 + ch + kK[i] + w[i];
+      const uint32_t S0 = Rotr(a, 2) ^ Rotr(a, 13) ^ Rotr(a, 22);
+      const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+      const uint32_t t2 = S0 + maj;
+      h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+    }
+    h_[0] += a; h_[1] += b; h_[2] += c; h_[3] += d;
+    h_[4] += e; h_[5] += f; h_[6] += g; h_[7] += h;
+  }
+  std::array<uint32_t, 8> h_{};
+  std::array<uint8_t, 64> buf_{};
+  uint64_t total_ = 0;
+  size_t blen_ = 0;
+};
+
+// Differential Recipe 3 verifier: reads archives through src/port/win32 CreateFileA/ReadFile/SetFilePointerEx
+// and decompresses every LZ2K file using compiled lb1 ExplodeBufferSize/ExplodeCompressedSize/ExplodeBufferNoHeader,
+// comparing SHA-256 byte-for-byte against an independent TSV/JSONL oracle manifest.
+int RunDatOracleDiff(const std::filesystem::path &manifest_tsv) {
+  std::ifstream ifs(manifest_tsv);
+  if (!ifs) {
+    std::fprintf(stderr, "[bat-bricks-game] FAIL: cannot open oracle manifest %s\n", manifest_tsv.c_str());
+    return 2;
+  }
+  std::string current_arc;
+  HANDLE h = INVALID_HANDLE_VALUE;
+  std::vector<uint8_t> raw_buf;
+  std::vector<uint8_t> dec_buf;
+  Sha256 sha;
+
+  size_t checked = 0;
+  size_t checked_lz2k = 0;
+  size_t mismatches = 0;
+  std::string line;
+  while (std::getline(ifs, line)) {
+    if (line.empty() || line[0] == '#') continue;
+    // Format: archive\tpath\tflags\toffset\tpacked\tunpacked\tsha256
+    std::vector<std::string> cols;
+    size_t start = 0;
+    while (true) {
+      size_t tab = line.find('\t', start);
+      if (tab == std::string::npos) {
+        cols.push_back(line.substr(start));
+        break;
+      }
+      cols.push_back(line.substr(start, tab - start));
+      start = tab + 1;
+    }
+    if (cols.size() != 7) continue;
+
+    const std::string &arc = cols[0];
+    const std::string &fpath = cols[1];
+    const int flags = std::stoi(cols[2]);
+    const uint64_t offset = std::stoull(cols[3]);
+    const uint32_t packed = static_cast<uint32_t>(std::stoul(cols[4]));
+    const uint32_t unpacked = static_cast<uint32_t>(std::stoul(cols[5]));
+    const std::string &expected_sha = cols[6];
+
+    if (arc != current_arc) {
+      if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+      h = CreateFileA(arc.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (h == INVALID_HANDLE_VALUE) {
+        std::fprintf(stderr, "[bat-bricks-game] FAIL: CreateFileA('%s') failed\n", arc.c_str());
+        return 1;
+      }
+      current_arc = arc;
+    }
+
+    LARGE_INTEGER li{};
+    li.QuadPart = static_cast<LONGLONG>(offset);
+    if (!SetFilePointerEx(h, li, nullptr, FILE_BEGIN)) {
+      std::fprintf(stderr, "[bat-bricks-game] FAIL: SetFilePointerEx failed on %s:%s\n", arc.c_str(), fpath.c_str());
+      ++mismatches;
+      continue;
+    }
+
+    sha.Reset();
+    if (flags == 0) {
+      raw_buf.resize(unpacked);
+      DWORD got = 0;
+      if (unpacked > 0 && (!ReadFile(h, raw_buf.data(), unpacked, &got, nullptr) || got != unpacked)) {
+        std::fprintf(stderr, "[bat-bricks-game] FAIL: ReadFile short read on %s:%s\n", arc.c_str(), fpath.c_str());
+        ++mismatches;
+        continue;
+      }
+      if (unpacked > 0) sha.Update(raw_buf.data(), unpacked);
+    } else {
+      ++checked_lz2k;
+      uint32_t total_out = 0;
+      uint32_t total_in = 0;
+      bool ok = true;
+      while (total_out < unpacked) {
+        char chdr[12];
+        DWORD got = 0;
+        if (!ReadFile(h, chdr, 12, &got, nullptr) || got != 12) { ok = false; break; }
+        const int dec_sz = ExplodeBufferSize(chdr);
+        const int cmp_with_hdr = ExplodeCompressedSize(chdr);
+        if (dec_sz <= 0 || cmp_with_hdr < 12) { ok = false; break; }
+        const int cmp_sz = cmp_with_hdr - 12;
+        raw_buf.resize(static_cast<size_t>(cmp_sz));
+        if (!ReadFile(h, raw_buf.data(), static_cast<DWORD>(cmp_sz), &got, nullptr) ||
+            got != static_cast<DWORD>(cmp_sz)) {
+          ok = false;
+          break;
+        }
+        if (cmp_sz == dec_sz) {
+          sha.Update(raw_buf.data(), static_cast<size_t>(dec_sz));
+        } else {
+          dec_buf.resize(static_cast<size_t>(dec_sz));
+          const int produced = ExplodeBufferNoHeader(reinterpret_cast<char *>(raw_buf.data()),
+                                                     reinterpret_cast<char *>(dec_buf.data()), cmp_sz, dec_sz);
+          if (produced != dec_sz) { ok = false; break; }
+          sha.Update(dec_buf.data(), static_cast<size_t>(dec_sz));
+        }
+        total_out += static_cast<uint32_t>(dec_sz);
+        total_in += static_cast<uint32_t>(cmp_sz) + 12u;
+      }
+      if (!ok || total_out != unpacked || total_in != packed) {
+        std::fprintf(stderr, "[bat-bricks-game] FAIL: lb1 LZ2K decode failed on %s:%s\n", arc.c_str(), fpath.c_str());
+        ++mismatches;
+        continue;
+      }
+    }
+
+    const std::string got_sha = sha.FinalHex();
+    ++checked;
+    if (got_sha != expected_sha) {
+      std::fprintf(stderr, "[bat-bricks-game] FAIL: SHA-256 mismatch on %s:%s (got=%s expected=%s)\n",
+                   arc.c_str(), fpath.c_str(), got_sha.c_str(), expected_sha.c_str());
+      ++mismatches;
+    }
+  }
+
+  if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+  if (mismatches > 0 || checked == 0) {
+    std::fprintf(stderr, "[bat-bricks-game] FAIL: dat-oracle-diff checked=%zu lz2k=%zu mismatches=%zu\n",
+                 checked, checked_lz2k, mismatches);
+    return 1;
+  }
+  std::printf("[bat-bricks-game] PASS: lb1 compiled ExplodeBufferNoHeader + Win32/VFS matched %zu/%zu files (%zu LZ2K) with 0 SHA-256 mismatches.\n",
+              checked, checked, checked_lz2k);
+  return 0;
+}
+
+} // namespace
+
 int main(int argc, char **argv) {
   std::filesystem::path game_dir;
   std::filesystem::path save_dir = std::filesystem::path("saves");
+  std::filesystem::path dat_oracle_tsv;
   bool headless = false;
   bool verify_entry = false;
   std::string cmdline;
@@ -37,6 +260,8 @@ int main(int argc, char **argv) {
       game_dir = argv[++i];
     } else if (arg == "--save-dir" && i + 1 < argc) {
       save_dir = argv[++i];
+    } else if (arg == "--dat-oracle-diff" && i + 1 < argc) {
+      dat_oracle_tsv = argv[++i];
     } else {
       if (!cmdline.empty()) cmdline += ' ';
       cmdline += arg;
@@ -62,6 +287,13 @@ int main(int argc, char **argv) {
   shim_cfg.save_dir = save_dir;
   shim_cfg.headless = headless;
   batbricks::win32::InitializeWin32Shim(shim_cfg);
+
+  if (!dat_oracle_tsv.empty()) {
+    const int diff_rc = RunDatOracleDiff(dat_oracle_tsv);
+    batbricks::win32::ShutdownWin32Shim();
+    batbricks::memory::NuArena::Global().Shutdown();
+    return diff_rc;
+  }
 
   std::printf("[bat-bricks-game] Linked lb1 build=%s arch=%zu-bit vfs_files=%zu\n", g_lb1_build_id,
               sizeof(void *) * 8u, vfs.IndexedFileCount());

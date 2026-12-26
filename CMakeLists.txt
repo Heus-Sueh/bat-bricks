@@ -58,6 +58,9 @@ else()
   add_executable(bat-bricks src/main.cpp)
   target_link_libraries(bat-bricks PRIVATE bat_bricks_port_core)
 
+  add_executable(bat_bricks_dat_oracle tools/oracle/dat_oracle.cpp)
+  target_compile_options(bat_bricks_dat_oracle PRIVATE -Wall -Wextra -Wpedantic)
+
   if(BAT_BRICKS_BUILD_TESTS)
     enable_testing()
 
