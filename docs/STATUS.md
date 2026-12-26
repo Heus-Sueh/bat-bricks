@@ -13,7 +13,7 @@
 |---|---|---|---|
 | M0 | Clean-Room, Manifest & Anti-Drift | `VERIFIED` | `LICENSE` (GPL-3.0), `.gitignore`, `AGENTS.md`, `binary-manifest.json`, `check_no_drift.py` (0 violations), `verify_assets.py` |
 | M1 | `lb1` Submodule, Link Bridge & Core Port | `VERIFIED` | `third_party/lb1@e6298506` (100% matched, 0 stubs, Steam + GOG), `link_bridge.py --audit`, Linux `x86-32` (4/4 unit), Linux `x86_64` SDL3+FFmpeg (4/4 unit), Android `arm64-v8a` NDK `libbatbricks.so` |
-| M2 | Retail Link-Up, `.DAT` Oracle & Headless Boot | `IN_PROGRESS` | `make verify && make gen` PASS on GOG (`858365b6...`) in `game_files/`; next: link `lb1` TUs on `linux-x86-release` & `.DAT` oracle |
+| M2 | Retail Link-Up, `.DAT` Oracle & Headless Boot | `IN_PROGRESS` | `make verify && make gen` PASS on GOG (`858365b6...`); **350/350** `lb1` TUs compiled & linked (`bat-bricks-game`, 7.68 MiB, 0 unresolved, reaches `WinMain`→`Batte_main`/`NuMain` with 0 traps); next: Recipe 3 `.DAT` archive integrity oracle |
 | M3 | D3D9→Vulkan (`dxvk-native` + `vkd3d-shader`) & Pixel Gate 1× | `PENDING` | `pixel_gate.py` verified (pos/neg controls); awaiting `dxvk-native`, `vkd3d-shader`, and M2 |
 | M4 | 64-bit Full Link (`x86_64` + Android `arm64-v8a` APK) | `PARTIALLY_VERIFIED` | `NuArena`/`NuPtr32` + `libbatbricks.so` (`arm64-v8a`) green; full APK + 32v64 game lockstep pending M2–M3 |
 | M5 | Opt-In Modernizations (A/B `OFF == 1:1`) | `PENDING` | `PortOptions` contract + round-trip persistence verified; runtime hooks pending M3–M4 |
@@ -23,10 +23,11 @@
 - `libvkd3d-shader` and `meson` not installed via system packages (needed for M3 `dxvk-native` + `vkd3d-shader`).
 
 ## Measured Counters
-- `third_party/lb1` commit: `e6298506deb81b0e7b64c4a6b8c82ffb8bf8d3c9` (350 TUs, 14,642 matched / 0 stub functions, 5,965 undefined data VAs, `gog.tsv`: 7 sections / 140 address ranges)
+- `third_party/lb1` commit: `e6298506deb81b0e7b64c4a6b8c82ffb8bf8d3c9` (350 TUs, 14,642 matched / 0 stub functions, 5,965 undefined data VAs, `gog.tsv`: 7 sections / 115 address ranges)
 - Retail verification (`make verify && make gen`): PASS (`gog-2008`, SHA-1 `858365b6a2704fb6b50fe9a86e59e796caf534b1`, 7 `.DAT` archives + `Audio/` + `Movies/`, `build/generated/lb1_build_config.h` with `LB1_GOG=1`)
+- Full `lb1` Linux `x86-32` link (`make build-game-linux32`): **350/350** TUs compiled (`29` anchor-patched in `build/generated/lb1_src`), `9,146/9,418` undefined symbols resolved (`6,839` orig PE data, `2,017` code aliases, `170` Win32/D3D9/Bink/IAT, `97` CRT, `23` RTTI, `272` logged traps); `bat-bricks-game` (`7.68 MiB`) linked with **0** unresolved symbols and reached `FUN_00527f80` (`WinMain`) → `Batte_main` (`0x004b01d0` / `NuMain`) under GDB with **0** traps
 - `linux-x86-release` (`-m32`): **4/4** unit tests passing, 0 warnings
 - `linux-x86_64-release` (SDL3 `3.4.22` + FFmpeg `63`): **4/4** unit tests passing, 0 warnings
 - `android-arm64-release` (NDK `arm64-v8a`, API 26): `libbat_bricks_port_core.a` + `libbatbricks.so` built cleanly, 0 warnings
 - `tests/differential/test_oracle_manifest.py`: PASS (Steam + GOG manifest SHA-1s synced with `lb1/orig/checksum.sha1` + `pixel_gate.py` positive & negative controls)
-- `tools/check_no_drift.py`: PASS (0 violations)
+- `tools/check_no_drift.py`: PASS (0 violations across 26 source files)

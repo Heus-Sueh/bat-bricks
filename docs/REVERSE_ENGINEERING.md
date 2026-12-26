@@ -23,7 +23,9 @@ Maintained per `recomp-research` and `rea-research` standards. Every claim must 
 | Archives / VFS | `CreateFileA` / `NuDatOpenEx` (`MkDat V3.26`, `*.DAT`) | Case-insensitive VFS (`src/port/vfs/`) | `lb1/docs/recon.md`, `lb1/src/nu2api/nucore/pc/nufile_pc.cpp` |
 
 ## Known Upstream Linkability Gaps (`Confirmed`)
-- Source: `wasdhjklxyz/lb1` Issue `#468` & `tools/symbols/link.tsv` (measured automatically by `tools/link_bridge.py --audit`).
+- Source: `wasdhjklxyz/lb1` Issue `#468`, `docs/exe-inventory.md`, & `tools/symbols/link.tsv` (measured automatically by `tools/link_bridge.py --audit` and `--objs-dir`).
+- Across all 350 compiled x86-32 TUs (`9,418` initially undefined ELF symbols): `6,839` map to verified PE `.data`/`.rdata`/`.shr` offsets (`lb1_missing_data.c` + `lb1_data_aliases.inc`), `2,017` resolve via verified basename/VA/`manifest.tsv` call-site aliases (`lb1_symbol_bridge.S`), `170` route to `src/port/win32/win32_api_shim.cpp` & IAT pointers, `97` resolve to libc/libm/libstdc++, `23` RTTI placeholders, and `272` unmapped symbols (including `24` `static` cross-TU references and vendor `nvapi` stubs) are guarded by logged/counted diagnostic traps (`batbricks_log_unresolved_trap`, recorded in `build/generated/lb1_link_report.json`).
+- Entry chain verified live under GDB (`x86-32`): `main()` (`src/lb1_entry.cpp`) → `FUN_00527f80` (`WinMain` in `windows.cpp`) → `FUN_00401668` (ILT thunk `0x00401668` → `0x004b01d0`) → `Batte_main(int, char**)` (`NuMain` main loop in `unk_004aed90.cpp`).
 - 32-bit pointer assumptions: `VARIPTR` (`union { void*; unsigned int addr; }`) in `nu2api/nucore/common.h` and `pad_0xNN` offsets across 183 duplicated struct definitions (`lb1#55`).
 
 ## Ruled Out / Negative Findings

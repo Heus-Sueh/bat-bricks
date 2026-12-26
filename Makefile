@@ -4,7 +4,7 @@ PYTHON ?= python3
 GAME_DIR ?= $(or $(BAT_BRICKS_GAME_DIR),$(if $(wildcard orig),orig,$(if $(wildcard game_files),game_files,orig)))
 ANDROID_NDK_HOME ?= $(shell ls -d $(HOME)/Android/Sdk/ndk/* 2>/dev/null | sort -Vr | head -n 1)
 
-.PHONY: all verify audit gen build-linux32 build-linux64 build-android-native test-linux32 test-linux64 check clean
+.PHONY: all verify audit gen build-linux32 build-linux64 build-android-native build-game-linux32 test-game-entry test-linux32 test-linux64 check clean
 
 all: check
 
@@ -20,6 +20,12 @@ gen: verify
 build-linux32:
 	cmake --preset linux-x86-release
 	cmake --build --preset linux-x86-release
+
+build-game-linux32: verify build-linux32
+	$(PYTHON) tools/build_lb1_linux32.py --game-dir "$(GAME_DIR)"
+
+test-game-entry: build-game-linux32
+	./build/linux-x86-release/bat-bricks-game --game-dir "$(GAME_DIR)" --verify-entry
 
 build-linux64:
 	cmake --preset linux-x86_64-release

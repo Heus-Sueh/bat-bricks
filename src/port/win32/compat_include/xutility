@@ -1,0 +1,5 @@
+/* Clean-room compatibility shim for MSVC8 <xutility> helpers used in lb1. */
+#pragma once
+
+#include <utility>
+#include <xmemory>

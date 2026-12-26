@@ -1,0 +1,154 @@
+/* Clean-room compatibility shim for MSVC8 <xmemory> helpers used in lb1. */
+#pragma once
+
+#include <cstring>
+#include <iterator>
+#include <memory>
+#include <new>
+
+namespace std {
+
+struct _Container_base {};
+struct _Scalar_ptr_iterator_tag {};
+struct _Nonscalar_ptr_iterator_tag {};
+struct _Range_checked_iterator_tag {};
+struct _Secure_char_traits_tag {};
+struct _Undefined_move_tag {};
+
+template <class T>
+inline T *_Allocate(unsigned int count, T *) {
+  return static_cast<T *>(::operator new(static_cast<size_t>(count) * sizeof(T)));
+}
+
+template <class It1, class It2>
+inline _Scalar_ptr_iterator_tag _Ptr_cat(It1 &, It2 &) {
+  return _Scalar_ptr_iterator_tag();
+}
+
+template <class It>
+inline _Undefined_move_tag _Move_cat(const It &) {
+  return _Undefined_move_tag();
+}
+
+namespace _Traits_helper {
+template <class Traits>
+inline typename Traits::char_type *copy_s(typename Traits::char_type *dst, size_t dst_size,
+                                          const typename Traits::char_type *src, size_t count) {
+  (void)dst_size;
+  return Traits::copy(dst, src, count);
+}
+template <class Traits>
+inline typename Traits::char_type *copy_s(typename Traits::char_type *dst, size_t dst_size,
+                                          const typename Traits::char_type *src, size_t count,
+                                          _Secure_char_traits_tag) {
+  (void)dst_size;
+  return Traits::copy(dst, src, count);
+}
+template <class Traits>
+inline typename Traits::char_type *move_s(typename Traits::char_type *dst, size_t dst_size,
+                                          const typename Traits::char_type *src, size_t count) {
+  (void)dst_size;
+  return Traits::move(dst, src, count);
+}
+template <class Traits>
+inline typename Traits::char_type *move_s(typename Traits::char_type *dst, size_t dst_size,
+                                          const typename Traits::char_type *src, size_t count,
+                                          _Secure_char_traits_tag) {
+  (void)dst_size;
+  return Traits::move(dst, src, count);
+}
+} // namespace _Traits_helper
+
+template <class FwdIt, class T>
+inline void _Fill(FwdIt first, FwdIt last, const T &val) {
+  for (; first != last; ++first) {
+    *first = val;
+  }
+}
+
+template <class OutIt, class Diff, class T>
+inline void _Fill_n(OutIt first, Diff count, const T &val, _Range_checked_iterator_tag) {
+  for (; count > 0; --count, ++first) {
+    *first = val;
+  }
+}
+
+template <class OutIt, class Diff, class T>
+inline void _Fill_n(OutIt first, Diff count, const T &val, random_access_iterator_tag,
+                    _Range_checked_iterator_tag) {
+  for (; count > 0; --count, ++first) {
+    *first = val;
+  }
+}
+
+template <class InIt, class FwdIt, class Alloc>
+inline FwdIt _Uninitialized_copy(InIt first, InIt last, FwdIt dest, Alloc &) {
+  for (; first != last; ++first, ++dest) {
+    *dest = *first;
+  }
+  return dest;
+}
+
+template <class InIt, class FwdIt, class Alloc>
+inline FwdIt _Uninitialized_move(InIt first, InIt last, FwdIt dest, Alloc &) {
+  for (; first != last; ++first, ++dest) {
+    *dest = *first;
+  }
+  return dest;
+}
+
+template <class BidIt1, class BidIt2, class Cat>
+inline BidIt2 _Copy_backward_opt(BidIt1 first, BidIt1 last, BidIt2 dest,
+                                 Cat, _Nonscalar_ptr_iterator_tag,
+                                 _Range_checked_iterator_tag) {
+  while (first != last) {
+    *--dest = *--last;
+  }
+  return dest;
+}
+
+} // namespace std
+
+namespace stdext {
+
+template <class InIt, class OutIt>
+inline OutIt unchecked_copy(InIt first, InIt last, OutIt dest) {
+  for (; first != last; ++first, ++dest) {
+    *dest = *first;
+  }
+  return dest;
+}
+
+template <class BidIt1, class BidIt2>
+inline BidIt2 unchecked_copy_backward(BidIt1 first, BidIt1 last, BidIt2 dest) {
+  while (first != last) {
+    *--dest = *--last;
+  }
+  return dest;
+}
+
+template <class BidIt1, class BidIt2>
+inline BidIt2 _Unchecked_move_backward(BidIt1 first, BidIt1 last, BidIt2 dest) {
+  while (first != last) {
+    *--dest = *--last;
+  }
+  return dest;
+}
+
+template <class InIt, class FwdIt, class Alloc>
+inline FwdIt _Unchecked_uninitialized_move(InIt first, InIt last, FwdIt dest, Alloc &) {
+  for (; first != last; ++first, ++dest) {
+    *dest = *first;
+  }
+  return dest;
+}
+
+template <class InIt, class FwdIt, class Alloc>
+inline FwdIt checked_uninitialized_copy(InIt first, InIt last, FwdIt dest, Alloc &) {
+  for (; first != last; ++first, ++dest) {
+    *dest = *first;
+  }
+  return dest;
+}
+
+} // namespace stdext
