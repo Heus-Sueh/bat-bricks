@@ -1,5 +1,6 @@
 #include "port/audio/dsound_sdl3.hpp"
 #include "port/config/port_options.hpp"
+#include "port/win32/dinput8_shim.hpp"
 #include "port/win32/win32_queue.hpp"
 #include "test_check.hpp"
 
@@ -84,6 +85,32 @@ int main() {
   BAT_CHECK(loaded.widescreen_hor_plus && loaded.nintendo_button_layout);
   BAT_CHECK(!loaded.IsStrictParityMode());
   std::filesystem::remove(cfg_path);
+
+  // 5. DirectInput8 XCB evdev -> DIK_* scancode mapping & input state snapshot.
+  BAT_CHECK(XcbEvdevKeycodeToDik(9u) == 0x01u);   // KEY_ESC -> DIK_ESCAPE
+  BAT_CHECK(XcbEvdevKeycodeToDik(25u) == 0x11u);  // KEY_W -> DIK_W
+  BAT_CHECK(XcbEvdevKeycodeToDik(36u) == 0x1Cu);  // KEY_ENTER -> DIK_RETURN
+  BAT_CHECK(XcbEvdevKeycodeToDik(65u) == 0x39u);  // KEY_SPACE -> DIK_SPACE
+  BAT_CHECK(XcbEvdevKeycodeToDik(111u) == 0xC8u); // KEY_UP -> DIK_UP
+  BAT_CHECK(XcbEvdevKeycodeToDik(113u) == 0xCBu); // KEY_LEFT -> DIK_LEFT
+  BAT_CHECK(XcbEvdevKeycodeToDik(114u) == 0xCDu); // KEY_RIGHT -> DIK_RIGHT
+  BAT_CHECK(XcbEvdevKeycodeToDik(116u) == 0xD0u); // KEY_DOWN -> DIK_DOWN
+
+  InputSharedState input;
+  input.SetXcbKey(36u, true);  // Enter down
+  input.SetXcbKey(111u, true); // Up down
+  input.SetMousePosition(320, 240);
+  input.SetXcbMouseButton(1u, true);
+  uint8_t kbd_snap[256]{};
+  input.SnapshotKeyboard(kbd_snap, 0);
+  BAT_CHECK(kbd_snap[0x1Cu] == 0x80u && kbd_snap[0xC8u] == 0x80u && kbd_snap[0x01u] == 0x00u);
+  int32_t m_axes[3]{};
+  uint8_t m_btns[8]{};
+  input.SnapshotMouse(m_axes, m_btns);
+  BAT_CHECK(m_axes[0] == 320 && m_axes[1] == 240 && m_btns[0] == 0x80u && m_btns[1] == 0x00u);
+  input.ClearAllKeys();
+  input.SnapshotKeyboard(kbd_snap, 0);
+  BAT_CHECK(kbd_snap[0x1Cu] == 0x00u);
 
   std::printf("PASS: test_win32_and_audio\n");
   return 0;

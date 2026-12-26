@@ -12,6 +12,8 @@
 
 namespace batbricks::win32 {
 
+inline std::atomic<uint64_t> g_presented_frame_count{0};
+
 class DxvkDevice9Proxy final : public IDirect3DDevice9 {
 public:
   DxvkDevice9Proxy(IDirect3DDevice9 *inner, uint32_t width, uint32_t height, HWND window)
@@ -77,6 +79,7 @@ public:
 
   HRESULT STDMETHODCALLTYPE Present(const RECT *s, const RECT *d, HWND w, const RGNDATA *r) override {
     const uint64_t frame_idx = ++frame_count_;
+    g_presented_frame_count.store(frame_idx, std::memory_order_relaxed);
     const uint64_t draws = frame_draws_;
     const uint64_t clears = frame_clears_;
     frame_draws_ = 0;

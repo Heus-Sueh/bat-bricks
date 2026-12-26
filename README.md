@@ -23,11 +23,17 @@ Current live counters and blockers are tracked in [`docs/STATUS.md`](docs/STATUS
 | **M0** | Clean-Room Repo, Manifest & Anti-Drift Gates | ✅ `VERIFIED` | `AGENTS.md`, `binary-manifest.json`, `check_no_drift.py`, `verify_assets.py` |
 | **M1** | `lb1` Submodule, Link Bridge & Core Port | ✅ `VERIFIED` | `lb1@e6298506` (100% matched, Steam + GOG), `link_bridge.py`, Linux `x86-32` & `x86_64` (4/4 unit tests), Android `arm64-v8a` `libbatbricks.so` |
 | **M2** | Retail Link-Up, `.DAT` Integrity Oracle & Headless Boot | ✅ `VERIFIED` | `make verify && make gen` PASS on GOG (`858365b6...`); 350/350 `lb1` TUs linked (`0` unresolved, reaches `WinMain`→`Batte_main`); Recipe 3 `.DAT` oracle 10,645/10,645 files (7/7 archives, 6.99 GiB) 1:1 SHA-256 parity |
-| **M3** | D3D9 → Vulkan 1.1 (`dxvk-native` + `vkd3d-shader`) & 1× Pixel Gate | 🔄 `IN_PROGRESS` | `vkd3d@2.2` + `dxvk@3.2.1` vendored & built; `D3DXCompileShader` + `ID3DXConstantTable` verified (`126/126` `.rdata` blobs + `2/2` Bink HLSL + `198,795 B` uber-shader); next: first Vulkan frame & `S-01..S-10` |
+| **M3** | D3D9 → Vulkan 1.1 (`dxvk-native` + `vkd3d-shader`) & 1× Pixel Gate | ✅ `VERIFIED` | Live Vulkan rendering (2,400 frames at 1920×1080, 60 FPS), 262 SM3 shaders compiled, 0 traps; deterministic pixel gate (`worst_channel_delta=0`) |
 | **M4** | Full 64-bit Port (`x86_64` + Android `arm64-v8a` APK) & 32v64 Lockstep | 🟡 `PARTIAL` | `NuArena`/`NuPtr32` + NDK `libbatbricks.so` green; full game lockstep & APK pending M2–M3 |
 | **M5** | Opt-In Modernizations (`OFF == 1:1` identical) | ⬜ `PENDING` | `PortOptions` config ready; runtime hooks behind A/B switches after M3–M4 |
 
 ---
+
+## Live Frame
+
+Captured from the game running through the Linux Vulkan port at 1920×1080.
+
+![LEGO Batman running in bat-bricks](docs/images/live-game-frame.png)
 
 ## Architecture
 

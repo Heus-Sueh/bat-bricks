@@ -1,5 +1,6 @@
 #include "port/graphics/d3dx_shader_compiler.hpp"
 #include "port/win32/d3d9_dxvk_proxy.hpp"
+#include "port/win32/dinput8_shim.hpp"
 #include "port/win32/win32_api_shim.hpp"
 
 #include "port/memory/handle_table.hpp"
@@ -100,6 +101,7 @@ XcbApi g_xcb;
 
 DxvkXcbWindow *g_primary_window = nullptr;
 void *g_dxvk_d3d9_lib = nullptr;
+InputSharedState g_input_state;
 
 void PumpNativeWindowEvents() {
 #if defined(__linux__)
@@ -113,6 +115,23 @@ void PumpNativeWindowEvents() {
         g_primary_window->width = cfg->width;
         g_primary_window->height = cfg->height;
       }
+    } else if (type == XCB_KEY_PRESS) {
+      auto *kp = reinterpret_cast<xcb_key_press_event_t *>(ev);
+      g_input_state.SetXcbKey(kp->detail, true);
+    } else if (type == XCB_KEY_RELEASE) {
+      auto *kr = reinterpret_cast<xcb_key_release_event_t *>(ev);
+      g_input_state.SetXcbKey(kr->detail, false);
+    } else if (type == XCB_BUTTON_PRESS) {
+      auto *bp = reinterpret_cast<xcb_button_press_event_t *>(ev);
+      g_input_state.SetXcbMouseButton(bp->detail, true);
+    } else if (type == XCB_BUTTON_RELEASE) {
+      auto *br = reinterpret_cast<xcb_button_release_event_t *>(ev);
+      g_input_state.SetXcbMouseButton(br->detail, false);
+    } else if (type == XCB_MOTION_NOTIFY) {
+      auto *mm = reinterpret_cast<xcb_motion_notify_event_t *>(ev);
+      g_input_state.SetMousePosition(mm->event_x, mm->event_y);
+    } else if (type == XCB_FOCUS_OUT) {
+      g_input_state.ClearAllKeys();
     } else if (type == XCB_DESTROY_NOTIFY) {
       GuestMsg gm{};
       gm.message = wm::kQuit;
@@ -1042,7 +1061,9 @@ HWND WINAPI CreateWindowExA(DWORD /*ex*/, LPCSTR /*cls*/, LPCSTR title, DWORD /*
       uint32_t xwin = g_xcb.generate_id(conn);
       uint32_t mask = XCB_CW_EVENT_MASK;
       uint32_t vals[1] = {XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_STRUCTURE_NOTIFY |
-                          XCB_EVENT_MASK_KEY_PRESS | XCB_EVENT_MASK_KEY_RELEASE};
+                          XCB_EVENT_MASK_KEY_PRESS | XCB_EVENT_MASK_KEY_RELEASE |
+                          XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE |
+                          XCB_EVENT_MASK_POINTER_MOTION | XCB_EVENT_MASK_FOCUS_CHANGE};
       g_xcb.create_window(conn, XCB_COPY_FROM_PARENT, xwin, screen->root, 0, 0,
                           static_cast<uint16_t>(width), static_cast<uint16_t>(height), 0,
                           XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual, mask, vals);
@@ -1811,6 +1832,14 @@ namespace {
 
 class DirectInputDevice8Impl {
 public:
+  enum class Kind { Keyboard, Mouse, Gamepad };
+
+  explicit DirectInputDevice8Impl(Kind kind, uint32_t gamepad_idx = 0) : kind_(kind) {
+    if (kind_ == Kind::Gamepad) {
+      joystick_.Open(gamepad_idx);
+    }
+  }
+
   virtual HRESULT WINAPI QueryInterface(const void *, void **ppv) {
     if (!ppv) return E_POINTER;
     *ppv = this;
@@ -1827,11 +1856,23 @@ public:
   virtual HRESULT WINAPI GetCapabilities(void *caps) {
     if (caps) {
       auto *u = static_cast<uint32_t *>(caps);
-      u[1] = 1; // DIDC_ATTACHED
-      u[2] = 0x12; // DI8DEVTYPE_MOUSE
-      u[3] = 3; // axes
-      u[4] = 3; // buttons
-      u[5] = 0; // povs
+      u[1] = 1u; // DIDC_ATTACHED
+      if (kind_ == Kind::Keyboard) {
+        u[2] = 0x00000413u; // DI8DEVTYPE_KEYBOARD
+        u[3] = 0u;          // axes
+        u[4] = 256u;        // buttons (DIK_* keys)
+        u[5] = 0u;          // povs
+      } else if (kind_ == Kind::Mouse) {
+        u[2] = 0x00000112u; // DI8DEVTYPE_MOUSE
+        u[3] = 3u;          // axes (X, Y, Z)
+        u[4] = 4u;          // buttons
+        u[5] = 0u;          // povs
+      } else {
+        u[2] = 0x00000115u; // DI8DEVTYPE_GAMEPAD
+        u[3] = joystick_.NumAxes();
+        u[4] = joystick_.NumButtons();
+        u[5] = joystick_.NumPovs();
+      }
     }
     return S_OK;
   }
@@ -1841,7 +1882,30 @@ public:
   virtual HRESULT WINAPI Acquire() { return S_OK; }                                       // slot 7
   virtual HRESULT WINAPI Unacquire() { return S_OK; }                                     // slot 8
   virtual HRESULT WINAPI GetDeviceState(DWORD cb, void *data) {                           // slot 9
-    if (data && cb > 0) std::memset(data, 0, cb);
+    if (!data || cb == 0) return E_INVALIDARG;
+    std::memset(data, 0, cb);
+    if (kind_ == Kind::Keyboard) {
+      uint8_t keys[256]{};
+      g_input_state.SnapshotKeyboard(keys, g_presented_frame_count.load(std::memory_order_relaxed));
+      const DWORD n = cb < 256u ? cb : 256u;
+      std::memcpy(data, keys, n);
+      return S_OK;
+    }
+    if (kind_ == Kind::Mouse) {
+      int32_t axes[3]{};
+      uint8_t btns[8]{};
+      g_input_state.SnapshotMouse(axes, btns);
+      if (cb >= 12u) std::memcpy(data, axes, 12u);
+      if (cb > 12u) {
+        const DWORD bn = (cb - 12u) < 8u ? (cb - 12u) : 8u;
+        std::memcpy(static_cast<uint8_t *>(data) + 12, btns, bn);
+      }
+      return S_OK;
+    }
+    joystick_.Poll();
+    const auto &st = joystick_.State();
+    const DWORD n = cb < sizeof(st) ? cb : sizeof(st);
+    std::memcpy(data, &st, n);
     return S_OK;
   }
   virtual HRESULT WINAPI GetDeviceData(DWORD, void *, DWORD *inout, DWORD) {              // slot 10
@@ -1862,7 +1926,14 @@ public:
   virtual HRESULT WINAPI SendForceFeedbackCommand(DWORD) { return S_OK; }                 // 22
   virtual HRESULT WINAPI EnumCreatedEffectObjects(void *, void *, DWORD) { return S_OK; } // 23
   virtual HRESULT WINAPI Escape(void *) { return E_FAIL; }                                // 24
-  virtual HRESULT WINAPI Poll() { return S_OK; }                                          // 25
+  virtual HRESULT WINAPI Poll() {                                                         // 25
+    if (kind_ == Kind::Gamepad) {
+      joystick_.Poll();
+    } else {
+      PumpNativeWindowEvents();
+    }
+    return S_OK;
+  }
   virtual HRESULT WINAPI SendDeviceData(DWORD, const void *, DWORD *n, DWORD) { if (n) *n = 0; return S_OK; } // 26
   virtual HRESULT WINAPI EnumEffectsInFile(const char *, void *, void *, DWORD) { return S_OK; } // 27
   virtual HRESULT WINAPI WriteEffectToFile(const char *, DWORD, void *, DWORD) { return S_OK; }  // 28
@@ -1871,6 +1942,8 @@ public:
   virtual HRESULT WINAPI GetImageInfo(void *) { return E_FAIL; }                          // 31
 
 private:
+  Kind kind_;
+  LinuxJoystickReader joystick_;
   std::atomic<uint32_t> refs_{1};
 };
 
@@ -1888,12 +1961,57 @@ public:
     if (r == 0) delete this;
     return r;
   }
-  virtual HRESULT WINAPI CreateDevice(const void *, void **out_dev, void *) {             // slot 3
+  virtual HRESULT WINAPI CreateDevice(const void *guid_ptr, void **out_dev, void *) {     // slot 3
     if (!out_dev) return E_POINTER;
-    *out_dev = new DirectInputDevice8Impl();
+    DirectInputDevice8Impl::Kind kind = DirectInputDevice8Impl::Kind::Mouse;
+    uint32_t gamepad_idx = 0;
+    if (guid_ptr != nullptr) {
+      const auto *g = static_cast<const DiGuidRaw *>(guid_ptr);
+      if (g->data1 == kGuidSysKeyboard.data1) {
+        kind = DirectInputDevice8Impl::Kind::Keyboard;
+      } else if (g->data1 == kGuidSysMouse.data1) {
+        kind = DirectInputDevice8Impl::Kind::Mouse;
+      } else if ((g->data1 & 0xFFFFFF00u) == kGuidGamepadBase) {
+        kind = DirectInputDevice8Impl::Kind::Gamepad;
+        gamepad_idx = g->data1 & 0xFFu;
+      }
+    }
+    *out_dev = new DirectInputDevice8Impl(kind, gamepad_idx);
     return S_OK;
   }
-  virtual HRESULT WINAPI EnumDevices(DWORD, void *, void *, DWORD) { return S_OK; }       // slot 4
+  virtual HRESULT WINAPI EnumDevices(DWORD dev_class, void *cb_ptr, void *ctx, DWORD) {   // slot 4
+    using EnumCb = int32_t(WINAPI *)(const DiDeviceInstanceA *, void *);
+    if (!cb_ptr) return S_OK;
+    auto *cb = reinterpret_cast<EnumCb>(cb_ptr);
+    if (dev_class == 0u || dev_class == 3u) { // DI8DEVCLASS_ALL / DI8DEVCLASS_KEYBOARD
+      DiDeviceInstanceA inst{};
+      inst.size = sizeof(inst);
+      inst.instance = kGuidSysKeyboard;
+      inst.product = kGuidSysKeyboard;
+      inst.device_type = 0x00000413u; // DI8DEVTYPE_KEYBOARD (low byte 19)
+      std::strncpy(inst.instance_name, "Keyboard", sizeof(inst.instance_name) - 1);
+      std::strncpy(inst.product_name, "Keyboard", sizeof(inst.product_name) - 1);
+      cb(&inst, ctx);
+    }
+    if (dev_class == 0u || dev_class == 4u) { // DI8DEVCLASS_ALL / DI8DEVCLASS_GAMECTRL
+#if defined(__linux__) && !defined(__ANDROID__)
+      for (uint32_t idx = 0; idx < 4u; ++idx) {
+        LinuxJoystickReader probe;
+        if (!probe.Open(idx)) continue;
+        DiDeviceInstanceA inst{};
+        inst.size = sizeof(inst);
+        inst.instance = {kGuidGamepadBase + idx, 0x1337u, 0x4242u, {1, 2, 3, 4, 5, 6, 7, 8}};
+        inst.product = inst.instance;
+        inst.device_type = 0x00000115u; // DI8DEVTYPE_GAMEPAD (low byte 21)
+        const std::string label = probe.Name().empty() ? ("Linux Gamepad " + std::to_string(idx)) : probe.Name();
+        std::strncpy(inst.instance_name, label.c_str(), sizeof(inst.instance_name) - 1);
+        std::strncpy(inst.product_name, label.c_str(), sizeof(inst.product_name) - 1);
+        if (cb(&inst, ctx) == 0) break;
+      }
+#endif
+    }
+    return S_OK;
+  }
   virtual HRESULT WINAPI GetDeviceStatus(const void *) { return S_OK; }                   // slot 5
   virtual HRESULT WINAPI RunControlPanel(HWND, DWORD) { return S_OK; }                    // slot 6
   virtual HRESULT WINAPI Initialize(HINSTANCE, DWORD) { return S_OK; }                    // slot 7

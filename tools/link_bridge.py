@@ -1046,6 +1046,8 @@ def generate_link_bridge_for_objs(
         "_ZN12WorldMapInfoC2Ev": "_ZN11SpecialInitC1Ev",
         "_Z28NuRndrSetDirectionalLightsPSPK7nuvec_sS1_S1_S1_S1_S1_": "_Z12FUN_006eaf90P7nuvec_sS0_S0_S0_S0_S0_",
         "_Z25GCutsceneFireItemCallbackPvfi": "_Z25GCutsceneFireItemCallbackP9GCutscenefPv",
+        "_Z27GizFlock_ReserveBufferSpacePv": "_Z12FUN_0066b970P11WORLDINFO_s",
+        "_Z20GizFlock_EarlyUpdatePvS_f": "_Z23GizFlock_UpdateAllBoidsPvP12sGizFlockSys",
     }
 
     # Index ELF-defined data globals by their annotated PE Steam VA so peer extern aliases

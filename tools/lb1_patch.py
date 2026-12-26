@@ -20,6 +20,15 @@ PATCHES: dict[str, list[tuple[str, str]]] = {
             "  u32 ter_start = world->buf104.addr;\n",
             "  u32 ter_start;\n  ter_start = world->buf104.addr;\n",
         ),
+        # Itanium C++ ABI emits 2 vtable slots for virtual ~ThingManager() (D1 + D0),
+        # shifting all subsequent ThingManager virtual methods by +1 slot vs MSVC.
+        (
+            "struct Unk00ad2a50 {\n"
+            "  virtual void v00();\n",
+            "struct Unk00ad2a50 {\n"
+            "  virtual void v00();\n"
+            "  virtual void v00_dtor2();\n",
+        ),
     ],
     "batman/move_unk.cpp": [
         (
@@ -827,6 +836,10 @@ PATCHES: dict[str, list[tuple[str, str]]] = {
             "// GLOBAL: LEGOBATMAN 0x029e6510\n"
             "extern i32 g_unk029e6510;\n",
         ),
+        (
+            "static Unk00731950Tex **g_unk029f1884 = 0;\n",
+            "extern Unk00731950Tex **g_unk029f1884;\n",
+        ),
     ],
     "nu2api/nuportal_unk.cpp": [
         # Share timebar globals with nuanim_gen.cpp via canonical PE .data/.bss addresses.
@@ -859,6 +872,132 @@ PATCHES: dict[str, list[tuple[str, str]]] = {
             "  while (count > (int)bitcount) {\n"
             "    count -= (int)bitcount;\n"
             "    implode_bitbuf |= (count >= 32) ? 0u : (subbitbuf << count);\n",
+        ),
+    ],
+    # Complete ThingManager vtable inherited by SfxThingManager, and align peer vtable views with
+    # Itanium C++ ABI's 2-slot virtual destructor (D1 + D0).
+    "gameapi/sfx_unk.cpp": [
+        (
+            "class ThingManager {\n"
+            "public:\n"
+            "  ThingManager();\n"
+            "  virtual ~ThingManager() {}\n"
+            "  char pad[0x114];\n"
+            "};\n",
+            "class BaseThing;\n"
+            "struct ThingRemoveData;\n"
+            "struct ThingResetData;\n"
+            "struct ThingLevelData;\n"
+            "struct ThingProcessData;\n"
+            "struct ThingRenderData;\n"
+            "class ThingManager {\n"
+            "public:\n"
+            "  ThingManager();\n"
+            "  virtual ~ThingManager();\n"
+            "  virtual BaseThing *AddThing(BaseThing *thing);\n"
+            "  virtual BaseThing *AddThingAfterThis(BaseThing *thing);\n"
+            "  virtual void RemoveTemporaryThings();\n"
+            "  virtual i32 RemoveDependanciesThings(ThingRemoveData *data);\n"
+            "  virtual void ResetThings(ThingResetData *data);\n"
+            "  virtual void EnterLevelThings(ThingLevelData *data);\n"
+            "  virtual void ExitLevelThings(ThingLevelData *data);\n"
+            "  virtual void ProcessThings(ThingProcessData *data);\n"
+            "  virtual void RenderThings(ThingRenderData *data);\n"
+            "  virtual void DisplayThings(ThingRenderData *data);\n"
+            "  virtual void EffectsThings(ThingRenderData *data);\n"
+            "  char pad[0x114];\n"
+            "};\n",
+        ),
+    ],
+    "batman/unk_004aed90.cpp": [
+        (
+            "struct GameThings004afd60 {\n"
+            "  virtual void f0();\n",
+            "struct GameThings004afd60 {\n"
+            "  virtual void f0();\n"
+            "  virtual void f0_dtor2();\n",
+        ),
+    ],
+    "batman/unk_004dbbc0.cpp": [
+        (
+            "struct Unk4e2520Disp {\n"
+            "  virtual void v0();\n",
+            "struct Unk4e2520Disp {\n"
+            "  virtual void v0();\n"
+            "  virtual void v0_dtor2();\n",
+        ),
+    ],
+    "gameapi/unk_00674840.cpp": [
+        (
+            "struct GameThings004afd60 {\n"
+            "  virtual void f0();\n",
+            "struct GameThings004afd60 {\n"
+            "  virtual void f0();\n"
+            "  virtual void f0_dtor2();\n",
+        ),
+    ],
+    "gameapi/unk_005d77c0.cpp": [
+        # Share g_unk00ac6f50 (0x00ac6f50) with g_unk00ac6f50_u via canonical PE .bss address.
+        (
+            "static Unk5d83f0B *g_unk00ac6f50;\n",
+            "extern Unk5d83f0B *g_unk00ac6f50;\n",
+        ),
+    ],
+    # Expose NuLinkedListAppend and NuLinkedListRemove (commented out in nulist_unk.cpp, called by gizturret_unk.cpp).
+    "nu2api/nucore/nulist_unk.cpp": [
+        (
+            "// void NuLinkedListAppend(NULISTHDR *list, NULISTLNK *node) {\n"
+            "//   node->next = NULL;\n"
+            "//   node->prev = list->tail;\n"
+            "//\n"
+            "//   if (list->tail != NULL) {\n"
+            "//     list->tail->next = node;\n"
+            "//   }\n"
+            "//\n"
+            "//   list->tail = node;\n"
+            "//\n"
+            "//   if (list->head == NULL) {\n"
+            "//     list->head = node;\n"
+            "//   }\n"
+            "// }\n",
+            'extern "C" void NuLinkedListAppend(NULISTHDR *list, NULISTLNK *node) {\n'
+            "  node->next = NULL;\n"
+            "  node->prev = list->tail;\n"
+            "  if (list->tail != NULL) {\n"
+            "    list->tail->next = node;\n"
+            "  }\n"
+            "  list->tail = node;\n"
+            "  if (list->head == NULL) {\n"
+            "    list->head = node;\n"
+            "  }\n"
+            "}\n",
+        ),
+        (
+            "// void NuLinkedListRemove(NULISTHDR *list, NULISTLNK *node) {\n"
+            "//   if (node->next != NULL) {\n"
+            "//     node->next->prev = node->prev;\n"
+            "//   } else {\n"
+            "//     list->tail = node->prev;\n"
+            "//   }\n"
+            "//\n"
+            "//   if (node->prev != NULL) {\n"
+            "//     node->prev->next = node->next;\n"
+            "//   } else {\n"
+            "//     list->head = node->next;\n"
+            "//   }\n"
+            "// }\n",
+            'extern "C" void NuLinkedListRemove(NULISTHDR *list, NULISTLNK *node) {\n'
+            "  if (node->next != NULL) {\n"
+            "    node->next->prev = node->prev;\n"
+            "  } else {\n"
+            "    list->tail = node->prev;\n"
+            "  }\n"
+            "  if (node->prev != NULL) {\n"
+            "    node->prev->next = node->next;\n"
+            "  } else {\n"
+            "    list->head = node->next;\n"
+            "  }\n"
+            "}\n",
         ),
     ],
 }
