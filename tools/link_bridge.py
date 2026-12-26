@@ -840,9 +840,12 @@ def generate_link_bridge_for_objs(
             sym_to_va[s] = resolve_thunk(name_to_va[s])
         elif bn in name_to_va:
             sym_to_va[s] = resolve_thunk(name_to_va[bn])
-        else:
+        elif not (s.startswith("_ZN") and re.search(r"[CD][012]E", s)):
+            # Extract lowercase embedded hex VAs from globals/functions/methods (e.g. g_unk00...,
+            # FUN_006999b0); skip C++ constructors/destructors whose class names embed the caller's VA
+            # (e.g. _ZN12Unk69a610BufC1EPvi) so they resolve via call-site deduction instead.
             m = re.search(
-                r"(?:0x)?(00[4-9a-fA-F][0-9a-fA-F]{5}|02[0-9a-fA-F]{6}|[4-9a-fA-F][0-9a-fA-F]{5})(?![0-9a-fA-F])",
+                r"(?:^|[^0-9a-fA-F])(?:0x)?(00[4-9a-f][0-9a-f]{5}|02[0-9a-f]{6}|[4-9a-f][0-9a-f]{5})(?![0-9a-fA-F])",
                 bn,
             )
             if m:

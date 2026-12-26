@@ -1,4 +1,5 @@
 #include "port/config/port_options.hpp"
+#include "port/graphics/d3dx_shader_compiler.hpp"
 #include "port/memory/nu_arena.hpp"
 #include "port/vfs/vfs.hpp"
 #include "port/win32/compat_include/windows.h"
@@ -19,6 +20,8 @@ extern "C" {
 extern const char g_lb1_build_id[];
 int32_t __attribute__((stdcall)) FUN_00527f80(void *hinst, void *prev, char *cmdline, int32_t ncmdshow);
 void FUN_00401668(void *argc_like, void *argv_like);
+HRESULT WINAPI D3DXCompileShader(const char *src, uint32_t len, const void *defs, void *inc, const char *fn,
+                                 const char *prof, uint32_t flags, void **shader, void **errors, void **constants);
 }
 
 // Compiled decompiled lb1 LZ2K functions (third_party/lb1/src/nu2api/nucore/implode_unk.cpp)
@@ -236,12 +239,191 @@ int RunDatOracleDiff(const std::filesystem::path &manifest_tsv) {
   return 0;
 }
 
+// Matches lb1 COM vtables in unk_00595380.cpp & unk_006951b0.cpp (exact __stdcall slot order).
+struct Lb1D3dxBuffer {
+  virtual long WINAPI QueryInterface(const void *iid, void **object) = 0;
+  virtual uint32_t WINAPI AddRef() = 0;
+  virtual uint32_t WINAPI Release() = 0;
+  virtual void *WINAPI GetBufferPointer() = 0;
+  virtual uint32_t WINAPI GetBufferSize() = 0;
+};
+
+struct Lb1D3dxConstDesc {
+  const char *name;
+  int32_t register_set;
+  uint32_t register_index;
+  uint32_t register_count;
+  int32_t class_kind;
+  int32_t type_kind;
+  uint32_t rows;
+  uint32_t columns;
+  uint32_t elements;
+  uint32_t struct_members;
+  uint32_t bytes;
+  const void *default_value;
+};
+
+struct Lb1D3dxConstantTable {
+  virtual long WINAPI v0() = 0;
+  virtual long WINAPI v1() = 0;
+  virtual long WINAPI v2() = 0;
+  virtual long WINAPI v3() = 0;
+  virtual long WINAPI v4() = 0;
+  virtual long WINAPI v5() = 0;
+  virtual long WINAPI GetConstantDesc(const char *handle, Lb1D3dxConstDesc *desc, uint32_t *count) = 0;
+  virtual long WINAPI v7() = 0;
+  virtual long WINAPI v8() = 0;
+  virtual const char *WINAPI GetConstantByName(const char *parent, const char *name) = 0;
+};
+
+int RunHlslCompileAll(const std::filesystem::path &oracle_tsv) {
+  std::ifstream ifs(oracle_tsv);
+  if (!ifs) {
+    std::fprintf(stderr, "[bat-bricks-game] FAIL: cannot open hlsl oracle manifest %s\n", oracle_tsv.c_str());
+    return 2;
+  }
+  HANDLE exe_h = CreateFileA("LEGOBatman.exe", GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (exe_h == INVALID_HANDLE_VALUE) {
+    std::fprintf(stderr, "[bat-bricks-game] FAIL: CreateFileA('LEGOBatman.exe') failed\n");
+    return 1;
+  }
+  const DWORD fsz = GetFileSize(exe_h, nullptr);
+  if (fsz == 0xffffffffu || fsz == 0u) {
+    CloseHandle(exe_h);
+    return 1;
+  }
+  std::vector<uint8_t> pe(static_cast<size_t>(fsz));
+  DWORD got = 0;
+  if (!ReadFile(exe_h, pe.data(), static_cast<DWORD>(pe.size()), &got, nullptr) || got != pe.size()) {
+    CloseHandle(exe_h);
+    return 1;
+  }
+  CloseHandle(exe_h);
+
+  // Locate .rdata virtual address and raw offset from PE header
+  auto u16 = [&](size_t o) -> uint16_t { return static_cast<uint16_t>(pe[o]) | (static_cast<uint16_t>(pe[o + 1]) << 8u); };
+  auto u32 = [&](size_t o) -> uint32_t {
+    return static_cast<uint32_t>(pe[o]) | (static_cast<uint32_t>(pe[o + 1]) << 8u) |
+           (static_cast<uint32_t>(pe[o + 2]) << 16u) | (static_cast<uint32_t>(pe[o + 3]) << 24u);
+  };
+  const uint32_t pe_off = u32(0x3c);
+  const uint16_t nsec = u16(pe_off + 6);
+  const uint16_t opt_sz = u16(pe_off + 20);
+  const uint32_t image_base = u32(pe_off + 24 + 28);
+  uint32_t rdata_va = 0, rdata_raw = 0, rdata_sz = 0;
+  for (uint16_t s = 0; s < nsec; ++s) {
+    const size_t so = pe_off + 24 + opt_sz + static_cast<size_t>(s) * 40u;
+    if (std::memcmp(pe.data() + so, ".rdata\0", 7) == 0) {
+      rdata_va = image_base + u32(so + 12);
+      rdata_sz = u32(so + 16);
+      rdata_raw = u32(so + 20);
+      break;
+    }
+  }
+  if (rdata_va == 0) return 1;
+
+  size_t verified_blobs = 0;
+  size_t verified_hlsl = 0;
+  size_t failures = 0;
+  std::string line;
+  while (std::getline(ifs, line)) {
+    if (line.empty() || line[0] == '#') continue;
+    // Format: kind\tname\tva_hex\tprofile\tsize\texpected_sha256
+    std::vector<std::string> cols;
+    size_t pos = 0;
+    while (true) {
+      size_t tab = line.find('\t', pos);
+      if (tab == std::string::npos) { cols.push_back(line.substr(pos)); break; }
+      cols.push_back(line.substr(pos, tab - pos));
+      pos = tab + 1;
+    }
+    if (cols.size() != 6) continue;
+    const std::string &kind = cols[0];
+    const std::string &name = cols[1];
+    const uint32_t va = static_cast<uint32_t>(std::stoul(cols[2], nullptr, 16));
+    const std::string &profile = cols[3];
+    const size_t sz = static_cast<size_t>(std::stoul(cols[4]));
+    const std::string &expected_sha = cols[5];
+    if (va < rdata_va || (va - rdata_va) + sz > rdata_sz) {
+      std::fprintf(stderr, "[bat-bricks-game] FAIL: VA 0x%08x out of .rdata\n", va);
+      ++failures;
+      continue;
+    }
+    const uint8_t *ptr = pe.data() + rdata_raw + (va - rdata_va);
+
+    if (kind == "precompiled") {
+      if (!batbricks::graphics::ValidateD3d9BytecodeViaVkd3d(ptr, sz)) {
+        std::fprintf(stderr, "[bat-bricks-game] FAIL: precompiled %s @ 0x%08x invalid\n", name.c_str(), va);
+        ++failures;
+        continue;
+      }
+      Sha256 h;
+      h.Update(ptr, sz);
+      if (h.FinalHex() != expected_sha) {
+        std::fprintf(stderr, "[bat-bricks-game] FAIL: SHA-256 mismatch on precompiled %s\n", name.c_str());
+        ++failures;
+        continue;
+      }
+      ++verified_blobs;
+    } else if (kind == "bink_hlsl") {
+      void *raw_code = nullptr;
+      void *raw_err = nullptr;
+      void *raw_ctab = nullptr;
+      const HRESULT hr = D3DXCompileShader(reinterpret_cast<const char *>(ptr), static_cast<uint32_t>(sz), nullptr,
+                                           nullptr, "main", profile.c_str(), 0, &raw_code, &raw_err, &raw_ctab);
+      if (hr != S_OK || raw_code == nullptr || raw_ctab == nullptr) {
+        std::fprintf(stderr, "[bat-bricks-game] FAIL: D3DXCompileShader(%s) failed hr=0x%08lx\n", name.c_str(),
+                     static_cast<unsigned long>(hr));
+        ++failures;
+        continue;
+      }
+      auto *buf = static_cast<Lb1D3dxBuffer *>(raw_code);
+      auto *ctab = static_cast<Lb1D3dxConstantTable *>(raw_ctab);
+      const auto *bc = static_cast<const uint8_t *>(buf->GetBufferPointer());
+      const uint32_t bc_sz = buf->GetBufferSize();
+
+      // Exercise the exact ID3DXConstantTable COM vtable slots used by PCShaderProbeHLSLConstants!
+      const char *h_tor = ctab->GetConstantByName(nullptr, "tor");
+      Lb1D3dxConstDesc desc{};
+      uint32_t cnt = 1;
+      if (!h_tor || ctab->GetConstantDesc(h_tor, &desc, &cnt) != S_OK || desc.register_index != 0) {
+        std::fprintf(stderr, "[bat-bricks-game] FAIL: ID3DXConstantTable probe failed on %s\n", name.c_str());
+        ++failures;
+      }
+
+      Sha256 h;
+      h.Update(bc, bc_sz);
+      if (h.FinalHex() != expected_sha) {
+        std::fprintf(stderr, "[bat-bricks-game] FAIL: D3DXCompileShader SHA-256 mismatch on %s\n", name.c_str());
+        ++failures;
+      } else {
+        ++verified_hlsl;
+      }
+
+      buf->Release();
+      ctab->v2(); // COM Release (slot 2)
+      if (raw_err) static_cast<Lb1D3dxBuffer *>(raw_err)->Release();
+    }
+  }
+
+  if (failures != 0 || verified_blobs == 0 || verified_hlsl == 0) {
+    std::fprintf(stderr, "[bat-bricks-game] FAIL: hlsl-compile-all blobs=%zu hlsl=%zu failures=%zu\n",
+                 verified_blobs, verified_hlsl, failures);
+    return 1;
+  }
+  std::printf("[bat-bricks-game] PASS: D3DXCompileShader + ID3DXConstantTable + vkd3d-shader verified %zu precompiled .rdata shaders + %zu embedded HLSL shaders (0 failures, traps=%llu).\n",
+              verified_blobs, verified_hlsl, static_cast<unsigned long long>(batbricks::win32::UnresolvedTrapCount()));
+  return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
   std::filesystem::path game_dir;
   std::filesystem::path save_dir = std::filesystem::path("saves");
   std::filesystem::path dat_oracle_tsv;
+  std::filesystem::path hlsl_oracle_tsv;
   bool headless = false;
   bool verify_entry = false;
   std::string cmdline;
@@ -262,6 +444,8 @@ int main(int argc, char **argv) {
       save_dir = argv[++i];
     } else if (arg == "--dat-oracle-diff" && i + 1 < argc) {
       dat_oracle_tsv = argv[++i];
+    } else if (arg == "--hlsl-compile-all" && i + 1 < argc) {
+      hlsl_oracle_tsv = argv[++i];
     } else {
       if (!cmdline.empty()) cmdline += ' ';
       cmdline += arg;
@@ -293,6 +477,13 @@ int main(int argc, char **argv) {
     batbricks::win32::ShutdownWin32Shim();
     batbricks::memory::NuArena::Global().Shutdown();
     return diff_rc;
+  }
+
+  if (!hlsl_oracle_tsv.empty()) {
+    const int hlsl_rc = RunHlslCompileAll(hlsl_oracle_tsv);
+    batbricks::win32::ShutdownWin32Shim();
+    batbricks::memory::NuArena::Global().Shutdown();
+    return hlsl_rc;
   }
 
   std::printf("[bat-bricks-game] Linked lb1 build=%s arch=%zu-bit vfs_files=%zu\n", g_lb1_build_id,

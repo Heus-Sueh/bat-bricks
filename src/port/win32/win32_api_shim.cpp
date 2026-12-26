@@ -1,3 +1,4 @@
+#include "port/graphics/d3dx_shader_compiler.hpp"
 #include "port/win32/win32_api_shim.hpp"
 
 #include "port/memory/handle_table.hpp"
@@ -977,14 +978,182 @@ D3DMATRIX *WINAPI D3DXMatrixLookAtLH(D3DMATRIX *out, const D3DVECTOR *eye,
   return out;
 }
 
-HRESULT WINAPI D3DXCompileShader(const char * /*src*/, uint32_t /*len*/, const void * /*defs*/, void * /*inc*/,
-                                 const char * /*fn*/, const char * /*prof*/, uint32_t /*flags*/,
+namespace {
+
+struct D3dxShaderMacro {
+  const char *Name;
+  const char *Definition;
+};
+
+struct D3dxConstantDescAbi {
+  const char *name;
+  int32_t register_set;
+  uint32_t register_index;
+  uint32_t register_count;
+  int32_t class_kind;
+  int32_t type_kind;
+  uint32_t rows;
+  uint32_t columns;
+  uint32_t elements;
+  uint32_t struct_members;
+  uint32_t bytes;
+  const void *default_value;
+};
+
+struct D3dxConstantTableDescAbi {
+  const char *creator;
+  uint32_t version;
+  uint32_t constants;
+};
+
+class D3dxBufferImpl {
+public:
+  explicit D3dxBufferImpl(std::vector<uint8_t> data) : data_(std::move(data)) {}
+
+  virtual HRESULT WINAPI QueryInterface(const void * /*iid*/, void **obj) {
+    if (!obj) return E_POINTER;
+    *obj = this;
+    AddRef();
+    return S_OK;
+  }
+  virtual ULONG WINAPI AddRef() { return ++refs_; }
+  virtual ULONG WINAPI Release() {
+    ULONG r = --refs_;
+    if (r == 0) delete this;
+    return r;
+  }
+  virtual void *WINAPI GetBufferPointer() { return data_.empty() ? nullptr : data_.data(); }
+  virtual DWORD WINAPI GetBufferSize() { return static_cast<DWORD>(data_.size()); }
+
+private:
+  std::atomic<uint32_t> refs_{1};
+  std::vector<uint8_t> data_;
+};
+
+class D3dxConstantTableImpl {
+public:
+  D3dxConstantTableImpl(std::vector<uint8_t> raw, std::vector<batbricks::graphics::HlslConstantDesc> constants)
+      : raw_(std::move(raw)), constants_(std::move(constants)) {}
+
+  virtual HRESULT WINAPI QueryInterface(const void * /*iid*/, void **obj) {
+    if (!obj) return E_POINTER;
+    *obj = this;
+    AddRef();
+    return S_OK;
+  }
+  virtual ULONG WINAPI AddRef() { return ++refs_; }
+  virtual ULONG WINAPI Release() {
+    ULONG r = --refs_;
+    if (r == 0) delete this;
+    return r;
+  }
+  virtual void *WINAPI GetBufferPointer() { return raw_.empty() ? nullptr : raw_.data(); }
+  virtual DWORD WINAPI GetBufferSize() { return static_cast<DWORD>(raw_.size()); }
+  virtual HRESULT WINAPI GetDesc(D3dxConstantTableDescAbi *desc) {
+    if (!desc) return E_POINTER;
+    desc->creator = "bat-bricks vkd3d-shader";
+    desc->version = 0;
+    desc->constants = static_cast<uint32_t>(constants_.size());
+    return S_OK;
+  }
+  virtual HRESULT WINAPI GetConstantDesc(const char *handle, D3dxConstantDescAbi *desc, uint32_t *count) {
+    if (!handle || !desc) return E_INVALIDARG;
+    const auto *entry = FindByHandle(handle);
+    if (!entry) return D3DERR_INVALIDCALL;
+    if (count && *count == 0) return S_OK;
+    desc->name = entry->name.c_str();
+    desc->register_set = entry->register_set;
+    desc->register_index = entry->register_index;
+    desc->register_count = entry->register_count;
+    desc->class_kind = entry->class_kind;
+    desc->type_kind = entry->type_kind;
+    desc->rows = entry->rows;
+    desc->columns = entry->columns;
+    desc->elements = entry->elements;
+    desc->struct_members = entry->struct_members;
+    desc->bytes = entry->bytes;
+    desc->default_value = entry->default_value.empty() ? nullptr : entry->default_value.data();
+    if (count) *count = 1;
+    return S_OK;
+  }
+  virtual uint32_t WINAPI GetSamplerIndex(const char *handle) {
+    const auto *entry = FindByHandle(handle);
+    return entry ? entry->register_index : 0xffffffffu;
+  }
+  virtual const char *WINAPI GetConstant(const char * /*parent*/, uint32_t index) {
+    if (index >= constants_.size()) return nullptr;
+    return constants_[index].name.c_str();
+  }
+  virtual const char *WINAPI GetConstantByName(const char * /*parent*/, const char *name) {
+    if (!name) return nullptr;
+    for (const auto &c : constants_) {
+      if (c.name == name) {
+        return c.name.c_str();
+      }
+    }
+    return nullptr;
+  }
+
+private:
+  const batbricks::graphics::HlslConstantDesc *FindByHandle(const char *handle) const {
+    if (!handle) return nullptr;
+    for (const auto &c : constants_) {
+      if (c.name.c_str() == handle || c.name == handle) {
+        return &c;
+      }
+    }
+    return nullptr;
+  }
+
+  std::atomic<uint32_t> refs_{1};
+  std::vector<uint8_t> raw_;
+  std::vector<batbricks::graphics::HlslConstantDesc> constants_;
+};
+
+} // namespace
+
+HRESULT WINAPI D3DXCompileShader(const char *src, uint32_t len, const void *defs, void * /*inc*/,
+                                 const char *fn, const char *prof, uint32_t flags,
                                  void **shader, void **errors, void **constants) {
-  LogStubCall("D3DXCompileShader");
   if (shader) *shader = nullptr;
   if (errors) *errors = nullptr;
   if (constants) *constants = nullptr;
-  return E_FAIL;
+  if (!src || len == 0 || !prof) return E_INVALIDARG;
+
+  std::vector<batbricks::graphics::HlslDefine> defines;
+  if (defs != nullptr) {
+    const auto *m = static_cast<const D3dxShaderMacro *>(defs);
+    while (m->Name != nullptr) {
+      defines.push_back({m->Name, m->Definition ? m->Definition : ""});
+      ++m;
+    }
+  }
+
+  auto res = batbricks::graphics::CompileHlslToD3d9Bytecode(
+      std::string_view(src, len), fn ? std::string_view(fn) : std::string_view("main"),
+      std::string_view(prof), flags, defines);
+
+  if (errors && !res.messages.empty()) {
+    std::vector<uint8_t> msg(res.messages.begin(), res.messages.end());
+    msg.push_back('\0');
+    *errors = new D3dxBufferImpl(std::move(msg));
+  }
+  if (!res.ok) {
+    if (errors && *errors == nullptr) {
+      const char fallback[] = "D3DXCompileShader: vkd3d-shader compilation failed";
+      std::vector<uint8_t> msg(fallback, fallback + sizeof(fallback));
+      *errors = new D3dxBufferImpl(std::move(msg));
+    }
+    return E_FAIL;
+  }
+
+  if (constants) {
+    *constants = new D3dxConstantTableImpl(res.bytecode, std::move(res.constants));
+  }
+  if (shader) {
+    *shader = new D3dxBufferImpl(std::move(res.bytecode));
+  }
+  return S_OK;
 }
 HRESULT WINAPI D3DXCreateTextureFromFileInMemoryEx(void *, const void *, uint32_t, uint32_t, uint32_t, uint32_t,
                                                    uint32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t,

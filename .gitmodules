@@ -1,3 +1,9 @@
 [submodule "third_party/lb1"]
 	path = third_party/lb1
 	url = https://github.com/wasdhjklxyz/lb1.git
+[submodule "third_party/vkd3d"]
+	path = third_party/vkd3d
+	url = https://gitlab.winehq.org/wine/vkd3d.git
+[submodule "third_party/dxvk"]
+	path = third_party/dxvk
+	url = https://github.com/doitsujin/dxvk.git

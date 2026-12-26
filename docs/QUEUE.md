@@ -16,7 +16,7 @@ Work strictly top-to-bottom. Each item must have a concrete, automated verificat
 - [x] Run Recipe 3 `.DAT`/`.gsc`/`.an3` archive integrity oracle across all 7 `.DAT` files — **Gate**: 100% file decompression & SHA-256 parity.
 
 ## M3 — Graphics Bring-Up (`dxvk-native` + `vkd3d-shader`) & 1× Pixel Gate
-- [ ] Vendor/build `dxvk-native` and `vkd3d-shader` and compile 100% of embedded HLSL SM1–3 shaders from `.rdata` — **Gate**: `test_hlsl_compile_all` reports `0` shader compilation failures.
+- [x] Vendor/build `dxvk-native` and `vkd3d-shader` and compile 100% of embedded HLSL SM1–3 shaders from `.rdata` — **Gate**: `test_hlsl_compile_all` reports `0` shader compilation failures.
 - [ ] Present first authentic frame on Linux Vulkan 1.1 and pass `tools/oracle/pixel_gate.py` (`S-01..S-10`, `max_delta <= 1`, `pct_bad < 0.05%`).
 
 ## M4 — Full 64-bit Migration (`x86_64` & Android `arm64-v8a`)

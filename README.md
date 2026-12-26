@@ -23,7 +23,7 @@ Current live counters and blockers are tracked in [`docs/STATUS.md`](docs/STATUS
 | **M0** | Clean-Room Repo, Manifest & Anti-Drift Gates | ✅ `VERIFIED` | `AGENTS.md`, `binary-manifest.json`, `check_no_drift.py`, `verify_assets.py` |
 | **M1** | `lb1` Submodule, Link Bridge & Core Port | ✅ `VERIFIED` | `lb1@e6298506` (100% matched, Steam + GOG), `link_bridge.py`, Linux `x86-32` & `x86_64` (4/4 unit tests), Android `arm64-v8a` `libbatbricks.so` |
 | **M2** | Retail Link-Up, `.DAT` Integrity Oracle & Headless Boot | ✅ `VERIFIED` | `make verify && make gen` PASS on GOG (`858365b6...`); 350/350 `lb1` TUs linked (`0` unresolved, reaches `WinMain`→`Batte_main`); Recipe 3 `.DAT` oracle 10,645/10,645 files (7/7 archives, 6.99 GiB) 1:1 SHA-256 parity |
-| **M3** | D3D9 → Vulkan 1.1 (`dxvk-native` + `vkd3d-shader`) & 1× Pixel Gate | ⬜ `PENDING` | `pixel_gate.py` verified; awaits `dxvk-native`/`vkd3d-shader` integration & `S-01..S-10` |
+| **M3** | D3D9 → Vulkan 1.1 (`dxvk-native` + `vkd3d-shader`) & 1× Pixel Gate | 🔄 `IN_PROGRESS` | `vkd3d@2.2` + `dxvk@3.2.1` vendored & built; `D3DXCompileShader` + `ID3DXConstantTable` verified (`126/126` `.rdata` blobs + `2/2` Bink HLSL + `198,795 B` uber-shader); next: first Vulkan frame & `S-01..S-10` |
 | **M4** | Full 64-bit Port (`x86_64` + Android `arm64-v8a` APK) & 32v64 Lockstep | 🟡 `PARTIAL` | `NuArena`/`NuPtr32` + NDK `libbatbricks.so` green; full game lockstep & APK pending M2–M3 |
 | **M5** | Opt-In Modernizations (`OFF == 1:1` identical) | ⬜ `PENDING` | `PortOptions` config ready; runtime hooks behind A/B switches after M3–M4 |
 
@@ -46,6 +46,8 @@ flowchart LR
 | Path | Responsibility |
 |---|---|
 | `third_party/lb1/` | Read-only upstream submodule of [`wasdhjklxyz/lb1`](https://github.com/wasdhjklxyz/lb1) (GPL-3.0, 100% byte-matched, Steam + GOG). Never edited by hand. |
+| `third_party/vkd3d/` | Read-only upstream submodule of WineHQ [`vkd3d`](https://gitlab.winehq.org/wine/vkd3d) (`vkd3d-2.2`, LGPL-2.1+), built out-of-tree via CMake (`libvkd3d_shader.a`) for Linux `x86-32`, `x86_64`, and Android `arm64-v8a`. |
+| `third_party/dxvk/` | Read-only upstream submodule of [`doitsujin/dxvk`](https://github.com/doitsujin/dxvk) (`v3.2.1`, zlib), built out-of-tree as `dxvk-native` (`libdxvk_d3d9.so`) for D3D9 → Vulkan 1.1. |
 | `tools/link_bridge.py` | Audits `lb1` symbol tables (`tools/symbols/*.tsv`), generates VC8→Clang/GCC prelude, and synthesizes missing `.rdata`/`.data` definitions from a SHA-1-verified `LEGOBatman.exe` into `build/generated/`. |
 | `src/port/memory/` | 32-bit generational `HandleTable` (eliminates 64-bit host pointer truncation) and `NuArena` + `NuPtr32<T>` / `NuVariPtr32` (preserves exact 4-byte NuCore struct offsets and `.gsc`/`.ghg` pointer fixups on `x86_64` and `arm64-v8a`). |
 | `src/port/vfs/` | Case-insensitive Virtual Filesystem normalizing Windows `\` paths and drive prefixes, mounting retail media read-only and writing saves atomically to user storage. |

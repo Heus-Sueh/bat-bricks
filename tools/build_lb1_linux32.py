@@ -196,6 +196,8 @@ def main() -> int:
 
     # 5. Link full 350-TU executable
     all_objs = sorted(str(p) for p in obj_root.rglob("*.o"))
+    vkd3d_lib = ROOT / "build/linux-x86-release/libvkd3d_shader.a"
+    extra_libs = [str(vkd3d_lib)] if vkd3d_lib.exists() else []
     args.out.parent.mkdir(parents=True, exist_ok=True)
     link_cmd = [
         "clang++",
@@ -209,6 +211,7 @@ def main() -> int:
         str(gen_dir / "lb1_iat_and_traps.o"),
         *all_objs,
         str(port_core_lib),
+        *extra_libs,
         "-lpthread",
         "-lm",
         "-ldl",
