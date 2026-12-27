@@ -1,0 +1,39 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "LEGO Batman: The Videogame",
+  "wikidata": "Q74545",
+  "system": "PC (Windows)",
+  "type": "port",
+  "original": [
+    {
+      "revision": "Steam PC release",
+      "sha1": "ed6c37c5b896c0b91d90ebeebfe770c9a9630d32"
+    },
+    {
+      "revision": "GOG PC release",
+      "sha1": "858365b6a2704fb6b50fe9a86e59e796caf534b1"
+    }
+  ],
+  "project": "bat-bricks",
+  "status": "in-progress",
+  "targets": ["Linux", "Android"],
+  "toolchain": ["NuCore/Win32 compatibility layer", "SDL3", "dxvk-native", "vkd3d-shader"],
+  "approach": "Native Linux and Android source port built from the byte-matching LB1 decompilation, with a deterministic link bridge and optional enhancements planned behind compatibility-preserving settings.",
+  "maintainers": [
+    {
+      "name": "Heus-Sueh",
+      "link": "https://github.com/Heus-Sueh"
+    }
+  ],
+  "links": [
+    {
+      "label": "LB1 decompilation",
+      "url": "https://github.com/wasdhjklxyz/lb1"
+    },
+    {
+      "label": "Project status and queue",
+      "url": "https://github.com/Heus-Sueh/bat-bricks/blob/main/docs/STATUS.md"
+    }
+  ],
+  "notes": "Linux live rendering has been demonstrated through the opening sequence, but the game is not yet playable end to end. Android native libraries build; APK and on-device runtime validation are still pending. Steam and GOG executables are checked against docs/binary-manifest.json."
+}
