@@ -78,10 +78,16 @@ bool VirtualFileSystem::Mount(std::filesystem::path game_root, std::filesystem::
     return false;
   }
 
+  auto raw_norm = NormalizeGuestPath(game_root.generic_string());
+  normalized_raw_game_root_ = raw_norm.value_or(std::string{});
+
   game_root_ = std::filesystem::weakly_canonical(game_root, ec);
   if (ec) {
     game_root_ = std::move(game_root);
   }
+  auto canon_norm = NormalizeGuestPath(game_root_.generic_string());
+  normalized_game_root_ = canon_norm.value_or(std::string{});
+
   save_root_ = std::filesystem::weakly_canonical(save_root, ec);
   if (ec) {
     save_root_ = std::move(save_root);
@@ -120,6 +126,20 @@ std::optional<std::filesystem::path> VirtualFileSystem::ResolveRead(std::string_
   auto norm = NormalizeGuestPath(guest_path);
   if (!norm.has_value()) {
     return std::nullopt;
+  }
+
+  // Strip case-folded host game_root prefix when guest code (e.g. NuSound/OggReader)
+  // builds "<NuFileGetAppDirectory()><relpath>" and lowercases the whole path.
+  auto strip_root = [](std::string &path, const std::string &prefix) {
+    if (!prefix.empty() && path.size() > prefix.size() + 1 &&
+        path.compare(0, prefix.size(), prefix) == 0 && path[prefix.size()] == '/') {
+      path.erase(0, prefix.size() + 1);
+      return true;
+    }
+    return false;
+  };
+  if (!strip_root(*norm, normalized_game_root_)) {
+    strip_root(*norm, normalized_raw_game_root_);
   }
 
   if (allow_save_overlay && !save_root_.empty()) {

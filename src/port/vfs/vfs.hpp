@@ -42,6 +42,8 @@ private:
 
   std::filesystem::path game_root_;
   std::filesystem::path save_root_;
+  std::string normalized_game_root_;
+  std::string normalized_raw_game_root_;
   std::unordered_map<std::string, std::filesystem::path> game_index_;
 };
 

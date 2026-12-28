@@ -35,11 +35,18 @@ int main() {
   BAT_CHECK(vfs.Mount(game_dir, save_dir));
   BAT_CHECK(vfs.IndexedFileCount() == 2);
 
-  // Case-insensitive lookup with Windows backslashes.
+  // Case-insensitive lookup with Windows backslashes, including lowercased game_root prefix
+  // (as constructed by NuSound/OggReader via NuFileGetAppDirectory + NuStrLwr).
   const auto p_dat = vfs.ResolveRead("game.dat");
   const auto p_ogg = vfs.ResolveRead(R"(AUDIO\sfx\batarang.ogg)");
+  std::string lower_abs_ogg = (vfs.GameRoot() / "audio" / "sfx" / "batarang.ogg").generic_string();
+  for (char &ch : lower_abs_ogg) {
+    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+  }
+  const auto p_abs_ogg = vfs.ResolveRead(lower_abs_ogg);
   BAT_CHECK(p_dat.has_value() && fs::exists(*p_dat));
   BAT_CHECK(p_ogg.has_value() && fs::exists(*p_ogg));
+  BAT_CHECK(p_abs_ogg.has_value() && fs::exists(*p_abs_ogg));
   BAT_CHECK(!vfs.ResolveRead("missing.dat").has_value());
 
   // Atomic save writes strictly inside save_dir, never mutating game_dir.

@@ -30,6 +30,7 @@ public:
       capture_stride_ = std::strtoull(st, nullptr, 10);
       if (capture_stride_ == 0u) capture_stride_ = 1u;
     }
+    log_render_ = (std::getenv("BAT_BRICKS_LOG_RENDER") != nullptr);
   }
 
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override { return inner_->QueryInterface(riid, ppv); }
@@ -115,13 +116,43 @@ public:
   HRESULT STDMETHODCALLTYPE SetDialogBoxMode(BOOL a) override { return inner_->SetDialogBoxMode(a); }
   void STDMETHODCALLTYPE SetGammaRamp(UINT a, DWORD b, const D3DGAMMARAMP *c) override { inner_->SetGammaRamp(a, b, c); }
   void STDMETHODCALLTYPE GetGammaRamp(UINT a, D3DGAMMARAMP *b) override { inner_->GetGammaRamp(a, b); }
-  HRESULT STDMETHODCALLTYPE CreateTexture(UINT w, UINT h, UINT l, DWORD u, D3DFORMAT f, D3DPOOL p, IDirect3DTexture9 **t, HANDLE *sh) override { return inner_->CreateTexture(w, h, l, u, f, p, t, sh); }
+  HRESULT STDMETHODCALLTYPE CreateTexture(UINT w, UINT h, UINT l, DWORD u, D3DFORMAT f, D3DPOOL p, IDirect3DTexture9 **t, HANDLE *sh) override {
+    const HRESULT hr = inner_->CreateTexture(w, h, l, u, f, p, t, sh);
+    if (hr != D3D_OK && log_render_) {
+      std::fprintf(stderr, "[bat-bricks:d3d9] CreateTexture(%ux%u l=%u u=0x%x fmt=0x%x pool=%d) FAILED hr=0x%08lx\n",
+                   w, h, l, static_cast<unsigned>(u), static_cast<unsigned>(f), static_cast<int>(p),
+                   static_cast<unsigned long>(hr));
+    }
+    return hr;
+  }
   HRESULT STDMETHODCALLTYPE CreateVolumeTexture(UINT w, UINT h, UINT d, UINT l, DWORD u, D3DFORMAT f, D3DPOOL p, IDirect3DVolumeTexture9 **t, HANDLE *sh) override { return inner_->CreateVolumeTexture(w, h, d, l, u, f, p, t, sh); }
-  HRESULT STDMETHODCALLTYPE CreateCubeTexture(UINT e, UINT l, DWORD u, D3DFORMAT f, D3DPOOL p, IDirect3DCubeTexture9 **t, HANDLE *sh) override { return inner_->CreateCubeTexture(e, l, u, f, p, t, sh); }
+  HRESULT STDMETHODCALLTYPE CreateCubeTexture(UINT e, UINT l, DWORD u, D3DFORMAT f, D3DPOOL p, IDirect3DCubeTexture9 **t, HANDLE *sh) override {
+    const HRESULT hr = inner_->CreateCubeTexture(e, l, u, f, p, t, sh);
+    if (hr != D3D_OK && log_render_) {
+      std::fprintf(stderr, "[bat-bricks:d3d9] CreateCubeTexture(%u l=%u u=0x%x fmt=0x%x pool=%d) FAILED hr=0x%08lx\n",
+                   e, l, static_cast<unsigned>(u), static_cast<unsigned>(f), static_cast<int>(p),
+                   static_cast<unsigned long>(hr));
+    }
+    return hr;
+  }
   HRESULT STDMETHODCALLTYPE CreateVertexBuffer(UINT l, DWORD u, DWORD fvf, D3DPOOL p, IDirect3DVertexBuffer9 **vb, HANDLE *sh) override { return inner_->CreateVertexBuffer(l, u, fvf, p, vb, sh); }
   HRESULT STDMETHODCALLTYPE CreateIndexBuffer(UINT l, DWORD u, D3DFORMAT f, D3DPOOL p, IDirect3DIndexBuffer9 **ib, HANDLE *sh) override { return inner_->CreateIndexBuffer(l, u, f, p, ib, sh); }
-  HRESULT STDMETHODCALLTYPE CreateRenderTarget(UINT w, UINT h, D3DFORMAT f, D3DMULTISAMPLE_TYPE m, DWORD q, BOOL lk, IDirect3DSurface9 **s, HANDLE *sh) override { return inner_->CreateRenderTarget(w, h, f, m, q, lk, s, sh); }
-  HRESULT STDMETHODCALLTYPE CreateDepthStencilSurface(UINT w, UINT h, D3DFORMAT f, D3DMULTISAMPLE_TYPE m, DWORD q, BOOL d, IDirect3DSurface9 **s, HANDLE *sh) override { return inner_->CreateDepthStencilSurface(w, h, f, m, q, d, s, sh); }
+  HRESULT STDMETHODCALLTYPE CreateRenderTarget(UINT w, UINT h, D3DFORMAT f, D3DMULTISAMPLE_TYPE m, DWORD q, BOOL lk, IDirect3DSurface9 **s, HANDLE *sh) override {
+    const HRESULT hr = inner_->CreateRenderTarget(w, h, f, m, q, lk, s, sh);
+    if (hr != D3D_OK && log_render_) {
+      std::fprintf(stderr, "[bat-bricks:d3d9] CreateRenderTarget(%ux%u fmt=0x%x ms=%d) FAILED hr=0x%08lx\n",
+                   w, h, static_cast<unsigned>(f), static_cast<int>(m), static_cast<unsigned long>(hr));
+    }
+    return hr;
+  }
+  HRESULT STDMETHODCALLTYPE CreateDepthStencilSurface(UINT w, UINT h, D3DFORMAT f, D3DMULTISAMPLE_TYPE m, DWORD q, BOOL d, IDirect3DSurface9 **s, HANDLE *sh) override {
+    const HRESULT hr = inner_->CreateDepthStencilSurface(w, h, f, m, q, d, s, sh);
+    if (hr != D3D_OK && log_render_) {
+      std::fprintf(stderr, "[bat-bricks:d3d9] CreateDepthStencilSurface(%ux%u fmt=0x%x ms=%d) FAILED hr=0x%08lx\n",
+                   w, h, static_cast<unsigned>(f), static_cast<int>(m), static_cast<unsigned long>(hr));
+    }
+    return hr;
+  }
   HRESULT STDMETHODCALLTYPE UpdateSurface(IDirect3DSurface9 *a, const RECT *b, IDirect3DSurface9 *c, const POINT *d) override { return inner_->UpdateSurface(a, b, c, d); }
   HRESULT STDMETHODCALLTYPE UpdateTexture(IDirect3DBaseTexture9 *a, IDirect3DBaseTexture9 *b) override { return inner_->UpdateTexture(a, b); }
   HRESULT STDMETHODCALLTYPE GetRenderTargetData(IDirect3DSurface9 *a, IDirect3DSurface9 *b) override { return inner_->GetRenderTargetData(a, b); }
@@ -181,7 +212,13 @@ public:
   HRESULT STDMETHODCALLTYPE DrawPrimitiveUP(D3DPRIMITIVETYPE a, UINT b, const void *c, UINT d) override { ++frame_draws_; return inner_->DrawPrimitiveUP(a, b, c, d); }
   HRESULT STDMETHODCALLTYPE DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE a, UINT b, UINT c, UINT d, const void *e, D3DFORMAT f, const void *g, UINT h) override { ++frame_draws_; return inner_->DrawIndexedPrimitiveUP(a, b, c, d, e, f, g, h); }
   HRESULT STDMETHODCALLTYPE ProcessVertices(UINT a, UINT b, UINT c, IDirect3DVertexBuffer9 *d, IDirect3DVertexDeclaration9 *e, DWORD f) override { return inner_->ProcessVertices(a, b, c, d, e, f); }
-  HRESULT STDMETHODCALLTYPE CreateVertexDeclaration(const D3DVERTEXELEMENT9 *a, IDirect3DVertexDeclaration9 **b) override { return inner_->CreateVertexDeclaration(a, b); }
+  HRESULT STDMETHODCALLTYPE CreateVertexDeclaration(const D3DVERTEXELEMENT9 *a, IDirect3DVertexDeclaration9 **b) override {
+    const HRESULT hr = inner_->CreateVertexDeclaration(a, b);
+    if (hr != D3D_OK && log_render_) {
+      std::fprintf(stderr, "[bat-bricks:d3d9] CreateVertexDeclaration FAILED hr=0x%08lx\n", static_cast<unsigned long>(hr));
+    }
+    return hr;
+  }
   HRESULT STDMETHODCALLTYPE SetVertexDeclaration(IDirect3DVertexDeclaration9 *a) override { return inner_->SetVertexDeclaration(a); }
   HRESULT STDMETHODCALLTYPE GetVertexDeclaration(IDirect3DVertexDeclaration9 **a) override { return inner_->GetVertexDeclaration(a); }
   HRESULT STDMETHODCALLTYPE SetFVF(DWORD a) override { return inner_->SetFVF(a); }
@@ -189,6 +226,9 @@ public:
   HRESULT STDMETHODCALLTYPE CreateVertexShader(const DWORD *a, IDirect3DVertexShader9 **b) override {
     const HRESULT hr = inner_->CreateVertexShader(a, b);
     if (hr == D3D_OK) ++vs_created_;
+    else if (log_render_) {
+      std::fprintf(stderr, "[bat-bricks:d3d9] CreateVertexShader FAILED hr=0x%08lx\n", static_cast<unsigned long>(hr));
+    }
     return hr;
   }
   HRESULT STDMETHODCALLTYPE SetVertexShader(IDirect3DVertexShader9 *a) override { return inner_->SetVertexShader(a); }
@@ -208,6 +248,9 @@ public:
   HRESULT STDMETHODCALLTYPE CreatePixelShader(const DWORD *a, IDirect3DPixelShader9 **b) override {
     const HRESULT hr = inner_->CreatePixelShader(a, b);
     if (hr == D3D_OK) ++ps_created_;
+    else if (log_render_) {
+      std::fprintf(stderr, "[bat-bricks:d3d9] CreatePixelShader FAILED hr=0x%08lx\n", static_cast<unsigned long>(hr));
+    }
     return hr;
   }
   HRESULT STDMETHODCALLTYPE SetPixelShader(IDirect3DPixelShader9 *a) override { return inner_->SetPixelShader(a); }
@@ -283,6 +326,7 @@ private:
   uint64_t vs_created_ = 0;
   uint64_t ps_created_ = 0;
   bool saw_nonblack_ = false;
+  bool log_render_ = false;
   std::filesystem::path capture_dir_;
 };
 

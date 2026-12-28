@@ -23,11 +23,12 @@ extern const uint32_t g_lb1_pe_text_size;
 extern const batbricks::win32::PeTextTrampoline g_lb1_pe_text_trampolines[];
 extern const size_t g_lb1_pe_text_trampoline_count;
 void Lb1RunStaticInitializers(void);
-int32_t WINAPI FUN_00527f80(void *hinst, void *prev, char *cmdline, int32_t ncmdshow);
-void FUN_00401668(void *argc_like, void *argv_like);
 HRESULT WINAPI D3DXCompileShader(const char *src, uint32_t len, const void *defs, void *inc, const char *fn,
                                  const char *prof, uint32_t flags, void **shader, void **errors, void **constants);
 }
+
+int WINAPI WinMain(HINSTANCE hinst, HINSTANCE prev, LPSTR cmdline, int ncmdshow);
+int Batte_main(int argc, char **argv);
 
 // Compiled decompiled lb1 LZ2K functions (third_party/lb1/src/nu2api/nucore/implode_unk.cpp)
 int ExplodeBufferSize(char *buf);
@@ -494,8 +495,8 @@ int main(int argc, char **argv) {
   std::printf("[bat-bricks-game] Linked lb1 build=%s arch=%zu-bit vfs_files=%zu\n", g_lb1_build_id,
               sizeof(void *) * 8u, vfs.IndexedFileCount());
   std::printf("[bat-bricks-game] Entry symbols resolved: WinMain=0x%08x NuMain(Batte_main)=0x%08x\n",
-              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&FUN_00527f80)),
-              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&FUN_00401668)));
+              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&WinMain)),
+              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&Batte_main)));
 
   if (verify_entry) {
     std::printf("[bat-bricks-game] PASS: 0 unresolved symbols, WinMain & NuMain(Batte_main) entry linked.\n");
@@ -508,9 +509,9 @@ int main(int argc, char **argv) {
                                              g_lb1_pe_text_trampoline_count);
   Lb1RunStaticInitializers();
 
-  std::printf("[bat-bricks-game] Entering lb1 WinMain (FUN_00527f80)...\n");
+  std::printf("[bat-bricks-game] Entering lb1 WinMain...\n");
   std::fflush(stdout);
-  const int32_t rc = FUN_00527f80(reinterpret_cast<void *>(0x1u), nullptr, cmdline.data(), 1);
+  const int32_t rc = WinMain(reinterpret_cast<HINSTANCE>(0x1u), nullptr, cmdline.data(), 1);
   std::printf("[bat-bricks-game] lb1 WinMain exited with code %d (traps=%llu)\n", rc,
               static_cast<unsigned long long>(batbricks::win32::UnresolvedTrapCount()));
 

@@ -18,7 +18,7 @@
         "CMAKE_C_FLAGS": "-m32",
         "CMAKE_CXX_FLAGS": "-m32",
         "CMAKE_EXE_LINKER_FLAGS": "-m32",
-        "BAT_BRICKS_ENABLE_SDL3": "OFF",
+        "BAT_BRICKS_ENABLE_SDL3": "ON",
         "BAT_BRICKS_ENABLE_FFMPEG": "OFF"
       }
     },

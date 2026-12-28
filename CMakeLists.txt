@@ -21,6 +21,7 @@ add_library(bat_bricks_port_core STATIC
   src/port/config/port_options.cpp
   src/port/win32/win32_queue.cpp
   src/port/platform/platform_sdl3.cpp
+  src/port/platform/gamepad_sdl3.cpp
   src/port/audio/dsound_sdl3.cpp
   src/port/video/bink_player.cpp
   src/port/graphics/d3dx_shader_compiler.cpp
@@ -34,6 +35,21 @@ target_compile_options(bat_bricks_port_core PRIVATE
   -Wall -Wextra -Wpedantic -fno-strict-aliasing
 )
 
+if(BAT_BRICKS_ENABLE_SDL3)
+  if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL/CMakeLists.txt")
+    message(FATAL_ERROR "SDL3 source is missing. Initialize third_party/SDL at release-3.4.22.")
+  endif()
+  set(SDL_SHARED OFF CACHE BOOL "Build pinned SDL3 as a static library" FORCE)
+  set(SDL_STATIC ON CACHE BOOL "Build pinned SDL3 as a static library" FORCE)
+  set(SDL_TEST_LIBRARY OFF CACHE BOOL "Do not build SDL3's test helper" FORCE)
+  set(SDL_TESTS OFF CACHE BOOL "Do not build SDL3's own test suite" FORCE)
+  set(SDL_EXAMPLES OFF CACHE BOOL "Do not build SDL3 examples" FORCE)
+  set(SDL_INSTALL OFF CACHE BOOL "Do not install nested SDL3" FORCE)
+  add_subdirectory(third_party/SDL EXCLUDE_FROM_ALL)
+  target_compile_definitions(bat_bricks_port_core PUBLIC BAT_BRICKS_WITH_SDL3=1)
+  target_link_libraries(bat_bricks_port_core PUBLIC SDL3::SDL3-static)
+endif()
+
 if(TARGET vkd3d_shader)
   target_compile_definitions(bat_bricks_port_core PUBLIC BAT_BRICKS_WITH_VKD3D_SHADER=1)
   target_link_libraries(bat_bricks_port_core PUBLIC vkd3d_shader)
@@ -43,13 +59,6 @@ endif()
 if(NOT CMAKE_CROSSCOMPILING AND CMAKE_SIZEOF_VOID_P EQUAL 8)
   find_package(PkgConfig QUIET)
   if(PkgConfig_FOUND)
-    if(BAT_BRICKS_ENABLE_SDL3)
-      pkg_check_modules(SDL3 QUIET IMPORTED_TARGET sdl3)
-      if(SDL3_FOUND)
-        target_compile_definitions(bat_bricks_port_core PUBLIC BAT_BRICKS_WITH_SDL3=1)
-        target_link_libraries(bat_bricks_port_core PUBLIC PkgConfig::SDL3)
-      endif()
-    endif()
     if(BAT_BRICKS_ENABLE_FFMPEG)
       pkg_check_modules(FFMPEG QUIET IMPORTED_TARGET libavformat libavcodec libswscale libavutil)
       if(FFMPEG_FOUND)
@@ -94,8 +103,14 @@ else()
     add_test(NAME unit.vfs COMMAND test_vfs)
     set_tests_properties(unit.vfs PROPERTIES LABELS "unit")
 
-    add_executable(test_win32_and_audio tests/unit/test_win32_and_audio.cpp)
-    target_link_libraries(test_win32_and_audio PRIVATE bat_bricks_port_core)
+    add_executable(test_win32_and_audio
+      tests/unit/test_win32_and_audio.cpp
+      src/port/win32/win32_api_shim.cpp
+    )
+    target_include_directories(test_win32_and_audio PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/port/win32/compat_include
+    )
+    target_link_libraries(test_win32_and_audio PRIVATE bat_bricks_port_core dl)
     add_test(NAME unit.win32_and_audio COMMAND test_win32_and_audio)
     set_tests_properties(unit.win32_and_audio PROPERTIES LABELS "unit")
 

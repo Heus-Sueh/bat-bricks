@@ -1,4 +1,5 @@
 #include "port/platform/platform_sdl3.hpp"
+#include "port/platform/gamepad_sdl3.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -53,6 +54,7 @@ void PlatformHost::Shutdown() {
     handles_.Release(primary_hwnd_, memory::HandleTag::kWindow);
     primary_hwnd_ = memory::HandleTable::kInvalidHandle;
   }
+  SharedGamepads().Shutdown();
   if (sdl_window_ != nullptr) {
     SDL_DestroyWindow(static_cast<SDL_Window *>(sdl_window_));
     sdl_window_ = nullptr;
@@ -97,6 +99,12 @@ bool PlatformHost::PumpEvents(win32::MessageQueue &queue, const config::PortOpti
       break;
     }
   }
+  SharedGamepads().Pump();
+  for (uint32_t i = 0; i < 4u; ++i) {
+    GamepadSnapshot snapshot{};
+    pads_[i] = SharedGamepads().GetState(i, snapshot) ? win32::GuestXInputState{1u, snapshot.xinput}
+                                                      : win32::GuestXInputState{};
+  }
 #else
   (void)queue;
 #endif
@@ -117,6 +125,10 @@ win32::GuestXInputState PlatformHost::GamepadState(uint32_t index) const {
   if (index >= 4) {
     return {};
   }
+#ifdef BAT_BRICKS_WITH_SDL3
+  GamepadSnapshot snapshot{};
+  if (SharedGamepads().GetState(index, snapshot)) return win32::GuestXInputState{1u, snapshot.xinput};
+#endif
   return pads_[index];
 }
 

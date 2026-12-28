@@ -108,6 +108,7 @@ typedef void *HCURSOR;
 typedef void *HBRUSH;
 typedef void *HGDIOBJ;
 typedef void *HMONITOR;
+typedef void *HMENU;
 
 struct HWND__ { int unused; };
 typedef struct HWND__ *HWND;
@@ -117,6 +118,7 @@ typedef struct HINSTANCE__ *HINSTANCE;
 typedef intptr_t (WINAPI *FARPROC)(void);
 typedef DWORD (WINAPI *LPTHREAD_START_ROUTINE)(LPVOID);
 typedef LRESULT (CALLBACK *WNDPROC)(HWND, UINT, WPARAM, LPARAM);
+typedef void (CALLBACK *LPTIMECALLBACK)(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR);
 
 typedef struct _GUID {
   DWORD Data1;
@@ -471,16 +473,37 @@ HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stack_size, LPTHREAD
 DWORD WINAPI ResumeThread(HANDLE h);
 DWORD WINAPI SuspendThread(HANDLE h);
 BOOL WINAPI SetThreadPriority(HANDLE h, INT prio);
+BOOL WINAPI GetExitCodeThread(HANDLE h, LPDWORD exit_code);
 DWORD WINAPI WaitForSingleObject(HANDLE h, DWORD ms);
+DWORD WINAPI WaitForMultipleObjects(DWORD count, const HANDLE *handles, BOOL wait_all, DWORD ms);
+DWORD WINAPI WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL wait_all, DWORD ms, BOOL alertable);
+typedef struct tagWNDCLASSEXA {
+  UINT cbSize;
+  UINT style;
+  WNDPROC lpfnWndProc;
+  INT cbClsExtra;
+  INT cbWndExtra;
+  HINSTANCE hInstance;
+  HICON hIcon;
+  HCURSOR hCursor;
+  HBRUSH hbrBackground;
+  LPCSTR lpszMenuName;
+  LPCSTR lpszClassName;
+  HICON hIconSm;
+} WNDCLASSEXA, *PWNDCLASSEXA, *LPWNDCLASSEXA;
+
 DWORD WINAPI GetCurrentThreadId(void);
 HANDLE WINAPI GetCurrentThread(void);
 HANDLE WINAPI GetCurrentProcess(void);
+DWORD_PTR WINAPI SetThreadAffinityMask(HANDLE thread, DWORD_PTR affinity_mask);
 void WINAPI Sleep(DWORD ms);
 
 BOOL WINAPI QueryPerformanceCounter(LARGE_INTEGER *out);
 BOOL WINAPI QueryPerformanceFrequency(LARGE_INTEGER *out);
 DWORD WINAPI GetTickCount(void);
 DWORD WINAPI timeGetTime(void);
+UINT WINAPI timeSetEvent(UINT delay, UINT resolution, LPTIMECALLBACK callback, DWORD_PTR user, UINT event_flags);
+UINT WINAPI timeKillEvent(UINT timer_id);
 void WINAPI GetLocalTime(LPSYSTEMTIME st);
 void WINAPI GetSystemTime(LPSYSTEMTIME st);
 BOOL WINAPI FileTimeToLocalFileTime(const FILETIME *ft, LPFILETIME local_ft);
@@ -514,6 +537,12 @@ int WINAPI GetSystemMetrics(int idx);
 BOOL WINAPI SystemParametersInfoA(UINT action, UINT param, LPVOID data, UINT flags);
 DWORD WINAPI SetThreadExecutionState(DWORD flags);
 HCURSOR WINAPI SetCursor(HCURSOR cur);
+HCURSOR WINAPI LoadCursorA(HINSTANCE inst, LPCSTR name);
+HICON WINAPI LoadIconA(HINSTANCE inst, LPCSTR name);
+ATOM WINAPI RegisterClassExA(const void *wc);
+HWND WINAPI CreateWindowExA(DWORD ex_style, LPCSTR cls, LPCSTR title, DWORD style,
+                            int x, int y, int w, int h, HWND parent,
+                            HMENU menu, HINSTANCE inst, LPVOID param);
 BOOL WINAPI SetCursorPos(int x, int y);
 int WINAPI ShowCursor(BOOL show);
 BOOL WINAPI IsIconic(HWND hwnd);
@@ -537,6 +566,7 @@ LONG WINAPI RegSetValueExA(HKEY key, LPCSTR name, DWORD res, DWORD type, const B
 LONG WINAPI RegCloseKey(HKEY key);
 
 HRESULT WINAPI CoInitialize(LPVOID reserved);
+HRESULT WINAPI CoInitializeEx(LPVOID reserved, DWORD coinit);
 void WINAPI CoUninitialize(void);
 HRESULT WINAPI CoCreateInstance(REFCLSID rclsid, void *outer, DWORD ctx, REFIID riid, LPVOID *ppv);
 HRESULT WINAPI CoSetProxyBlanket(void *proxy, DWORD authn, DWORD authz, OLECHAR *princ,

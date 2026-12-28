@@ -1,5 +1,7 @@
 #pragma once
 
+#include "port/platform/gamepad_sdl3.hpp"
+
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -8,13 +10,6 @@
 #include <mutex>
 #include <string>
 #include <vector>
-
-#if defined(__linux__) && !defined(__ANDROID__)
-#include <fcntl.h>
-#include <linux/joystick.h>
-#include <sys/ioctl.h>
-#include <unistd.h>
-#endif
 
 namespace batbricks::win32 {
 
@@ -63,9 +58,18 @@ struct AutoKeyEvent {
 struct InputSharedState {
   std::mutex mu;
   uint8_t dik_keys[256]{};
+  // 1-frame press latch so a quick keydown+keyup pair within one frame is still
+  // observed by the game's DirectInput GetDeviceState() poll.
+  uint8_t dik_latched[256]{};
+  // DirectInput's mouse is configured with DIPROPAXISMODE_ABS (0) by lb1
+  // (unk_0051e910.cpp:10990), so axes report cumulative motion counters and
+  // UpdateMouse() computes `current - previous` itself.
   int32_t mouse_x = 0;
   int32_t mouse_y = 0;
   int32_t mouse_z = 0;
+  int32_t mouse_pos_x = 0;
+  int32_t mouse_pos_y = 0;
+  bool mouse_pos_valid = false;
   uint8_t mouse_buttons[8]{};
   std::vector<AutoKeyEvent> auto_keys;
   bool auto_keys_loaded = false;
@@ -101,8 +105,23 @@ struct InputSharedState {
 
   void SetDikKey(uint8_t dik, bool pressed) {
     if (dik == 0u) return;
-    std::lock_guard<std::mutex> lock(mu);
-    dik_keys[dik] = pressed ? 0x80u : 0x00u;
+    bool changed = false;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      const uint8_t value = pressed ? 0x80u : 0x00u;
+      changed = dik_keys[dik] != value;
+      dik_keys[dik] = value;
+      if (pressed) {
+        dik_latched[dik] = 0x80u;
+      }
+    }
+    if (changed && (dik == 0x39u || dik == 0xc8u || dik == 0xd0u || dik == 0xcbu || dik == 0xcdu)) {
+      static std::atomic<uint32_t> key_transition_logs{0};
+      const uint32_t log_no = key_transition_logs.fetch_add(1, std::memory_order_relaxed);
+      if (log_no < 32u) {
+        std::fprintf(stderr, "[bat-bricks:input] key transition dik=%u down=%u\n", dik, pressed ? 1u : 0u);
+      }
+    }
   }
 
   void SetXcbKey(uint8_t xcb_keycode, bool pressed) {
@@ -113,13 +132,34 @@ struct InputSharedState {
   void ClearAllKeys() {
     std::lock_guard<std::mutex> lock(mu);
     std::memset(dik_keys, 0, sizeof(dik_keys));
+    std::memset(dik_latched, 0, sizeof(dik_latched));
     std::memset(mouse_buttons, 0, sizeof(mouse_buttons));
+    mouse_x = mouse_y = mouse_z = 0;
+    mouse_pos_valid = false;
   }
 
   void SetMousePosition(int32_t x, int32_t y) {
-    std::lock_guard<std::mutex> lock(mu);
-    mouse_x = x;
-    mouse_y = y;
+    int32_t dx = 0;
+    int32_t dy = 0;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      if (mouse_pos_valid) {
+        dx = x - mouse_pos_x;
+        dy = y - mouse_pos_y;
+        mouse_x += dx;
+        mouse_y += dy;
+      }
+      mouse_pos_x = x;
+      mouse_pos_y = y;
+      mouse_pos_valid = true;
+    }
+    if (dx != 0 || dy != 0) {
+      static std::atomic<uint32_t> mouse_motion_logs{0};
+      const uint32_t log_no = mouse_motion_logs.fetch_add(1, std::memory_order_relaxed);
+      if (log_no < 32u) {
+        std::fprintf(stderr, "[bat-bricks:input] mouse motion dx=%d dy=%d\n", dx, dy);
+      }
+    }
   }
 
   void SetXcbMouseButton(uint8_t xcb_button, bool pressed) {
@@ -139,7 +179,10 @@ struct InputSharedState {
   void SnapshotKeyboard(uint8_t out_keys[256], uint64_t current_frame) {
     std::lock_guard<std::mutex> lock(mu);
     LoadAutoKeysFromEnvLocked();
-    std::memcpy(out_keys, dik_keys, 256);
+    for (size_t i = 0; i < 256; ++i) {
+      out_keys[i] = static_cast<uint8_t>(dik_keys[i] | dik_latched[i]);
+      dik_latched[i] = 0u;
+    }
     for (const auto &ev : auto_keys) {
       if (current_frame >= ev.start_frame && current_frame < ev.end_frame) {
         out_keys[ev.dik] = 0x80u;
@@ -192,94 +235,5 @@ inline constexpr DiGuidRaw kGuidSysMouse = {
 inline constexpr DiGuidRaw kGuidSysKeyboard = {
     0x6F1D2B61u, 0xD5A0u, 0x11CFu, {0xBFu, 0xC7u, 0x44u, 0x45u, 0x53u, 0x54u, 0x00u, 0x00u}};
 inline constexpr uint32_t kGuidGamepadBase = 0x42415400u; // 'BAT\0' + js index
-
-class LinuxJoystickReader {
-public:
-  LinuxJoystickReader() = default;
-  ~LinuxJoystickReader() { Close(); }
-
-  bool Open(uint32_t js_index) {
-    Close();
-    js_index_ = js_index;
-#if defined(__linux__) && !defined(__ANDROID__)
-    char dev_path[64];
-    std::snprintf(dev_path, sizeof(dev_path), "/dev/input/js%u", js_index);
-    fd_ = ::open(dev_path, O_RDONLY | O_NONBLOCK);
-    if (fd_ < 0) return false;
-    uint8_t naxes = 0, nbtns = 0;
-    if (::ioctl(fd_, JSIOCGAXES, &naxes) >= 0) num_axes_ = naxes;
-    if (::ioctl(fd_, JSIOCGBUTTONS, &nbtns) >= 0) num_buttons_ = nbtns;
-    char namebuf[128]{};
-    if (::ioctl(fd_, JSIOCGNAME(sizeof(namebuf)), namebuf) >= 0) name_ = namebuf;
-    for (uint32_t &p : state_.pov) p = 0xFFFFFFFFu;
-    Poll();
-    return true;
-#else
-    return false;
-#endif
-  }
-
-  void Close() {
-#if defined(__linux__) && !defined(__ANDROID__)
-    if (fd_ >= 0) {
-      ::close(fd_);
-      fd_ = -1;
-    }
-#endif
-  }
-
-  void Poll() {
-#if defined(__linux__) && !defined(__ANDROID__)
-    if (fd_ < 0) return;
-    struct js_event ev {};
-    while (::read(fd_, &ev, sizeof(ev)) == static_cast<ssize_t>(sizeof(ev))) {
-      const uint8_t type = ev.type & ~JS_EVENT_INIT;
-      if (type == JS_EVENT_BUTTON) {
-        if (ev.number < 128u) {
-          state_.buttons[ev.number] = ev.value ? 0x80u : 0x00u;
-        }
-      } else if (type == JS_EVENT_AXIS) {
-        if (ev.number < 6u) {
-          state_.axes[ev.number] = static_cast<int32_t>(ev.value);
-        } else if (ev.number == 6u) {
-          hat_x_ = (ev.value < -16000) ? -1 : ((ev.value > 16000) ? 1 : 0);
-          UpdatePov();
-        } else if (ev.number == 7u) {
-          hat_y_ = (ev.value < -16000) ? -1 : ((ev.value > 16000) ? 1 : 0);
-          UpdatePov();
-        }
-      }
-    }
-#endif
-  }
-
-  uint32_t NumAxes() const { return num_axes_ > 6u ? 6u : num_axes_; }
-  uint32_t NumButtons() const { return num_buttons_; }
-  uint32_t NumPovs() const { return num_axes_ >= 8u ? 1u : 0u; }
-  const std::string &Name() const { return name_; }
-  const DiJoyState2Raw &State() const { return state_; }
-
-private:
-  void UpdatePov() {
-    if (hat_x_ == 0 && hat_y_ == 0) state_.pov[0] = 0xFFFFFFFFu;
-    else if (hat_x_ == 0 && hat_y_ < 0) state_.pov[0] = 0u;
-    else if (hat_x_ > 0 && hat_y_ < 0) state_.pov[0] = 4500u;
-    else if (hat_x_ > 0 && hat_y_ == 0) state_.pov[0] = 9000u;
-    else if (hat_x_ > 0 && hat_y_ > 0) state_.pov[0] = 13500u;
-    else if (hat_x_ == 0 && hat_y_ > 0) state_.pov[0] = 18000u;
-    else if (hat_x_ < 0 && hat_y_ > 0) state_.pov[0] = 22500u;
-    else if (hat_x_ < 0 && hat_y_ == 0) state_.pov[0] = 27000u;
-    else if (hat_x_ < 0 && hat_y_ < 0) state_.pov[0] = 31500u;
-  }
-
-  int fd_ = -1;
-  uint32_t js_index_ = 0;
-  uint32_t num_axes_ = 0;
-  uint32_t num_buttons_ = 0;
-  int hat_x_ = 0;
-  int hat_y_ = 0;
-  std::string name_;
-  DiJoyState2Raw state_{};
-};
 
 } // namespace batbricks::win32

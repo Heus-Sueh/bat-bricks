@@ -16,10 +16,26 @@ import argparse
 import concurrent.futures
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+UNITY_INCLUDE_RE = re.compile(r'^\s*#\s*include\s+"([^"]+\.(?:c|cpp))"', re.MULTILINE)
+
+
+def find_unity_included_sources(src_root: pathlib.Path) -> set[pathlib.Path]:
+    """Return all .c/.cpp paths that are #included directly by unity-build TUs in lb1."""
+    included: set[pathlib.Path] = set()
+    for p in src_root.rglob("*"):
+        if not p.is_file() or p.suffix not in {".c", ".cpp"}:
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")
+        for m in UNITY_INCLUDE_RE.finditer(text):
+            target = (p.parent / m.group(1)).resolve()
+            if target.exists():
+                included.add(target)
+    return included
 
 
 def run_checked(cmd: list[str]) -> None:
@@ -55,6 +71,7 @@ def compile_lb1_tu(
         "clang" if is_c else "clang++",
         "-m32",
         "-malign-double",
+        "-mms-bitfields",
         "-O1",
         "-c",
         "-fms-extensions",
@@ -77,8 +94,8 @@ def compile_lb1_tu(
         str(obj),
     ]
     if not is_c:
-        cmd.insert(2, "-std=gnu++11" if src.name == "unk_0069e110.cpp" else "-std=gnu++98")
-        if src.name not in {"unk_0069e110.cpp", "unk_006fa8f0.cpp"}:
+        cmd.insert(2, "-std=gnu++11" if src.name in {"unk_0069e110.cpp", "nu3d_pc_includes.cpp"} else "-std=gnu++98")
+        if src.name not in {"unk_0069e110.cpp", "unk_006fa8f0.cpp", "nu3d_pc_includes.cpp"}:
             cmd.insert(3, "-fno-exceptions")
 
     r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
@@ -129,15 +146,27 @@ def main() -> int:
         ]
     )
 
-    # 2. Compile all 350 lb1 TUs incrementally
+    # 2. Compile all top-level lb1 TUs incrementally (excluding unity-#included .c/.cpp files)
+    unity_included = find_unity_included_sources(src_root)
     compat_deps = [
+        ROOT / "tools/build_lb1_linux32.py",
         prelude,
         gen_dir / "lb1_build_config.h",
         ROOT / "src/port/win32/compat_include/windows.h",
         ROOT / "src/port/win32/compat_include/d3d9.h",
         ROOT / "src/port/win32/compat_include/xmemory",
+        *sorted(unity_included),
     ]
-    tus = sorted(p for p in src_root.rglob("*") if p.is_file() and p.suffix in {".c", ".cpp"})
+    tus = sorted(
+        p
+        for p in src_root.rglob("*")
+        if p.is_file() and p.suffix in {".c", ".cpp"} and p.resolve() not in unity_included
+    )
+    expected_objs = {(obj_root / p.relative_to(src_root).with_suffix(".o")).resolve() for p in tus}
+    if obj_root.exists():
+        for stale in list(obj_root.rglob("*.o")):
+            if stale.resolve() not in expected_objs:
+                stale.unlink()
     compiled = 0
     rebuilt = 0
     failures: list[tuple[pathlib.Path, str]] = []
@@ -180,8 +209,9 @@ def main() -> int:
     run_checked(["clang", "-m32", "-O1", "-c", str(gen_dir / "lb1_iat_and_traps.c"), "-o", str(gen_dir / "lb1_iat_and_traps.o")])
     run_checked(
         [
-            "clang++", "-m32", "-std=c++23", "-O1", "-c",
+            "clang++", "-m32", "-std=c++23", "-O1", "-DBAT_BRICKS_WITH_SDL3=1", "-c",
             "-I", str(ROOT / "src"),
+            "-I", str(ROOT / "third_party/SDL/include"),
             "-I", str(ROOT / "src/port/win32/compat_include"),
             str(ROOT / "src/port/win32/win32_api_shim.cpp"),
             "-o", str(gen_dir / "win32_api_shim.o"),
@@ -199,7 +229,12 @@ def main() -> int:
     # 5. Link full 350-TU executable
     all_objs = sorted(str(p) for p in obj_root.rglob("*.o"))
     vkd3d_lib = ROOT / "build/linux-x86-release/libvkd3d_shader.a"
+    sdl3_lib = ROOT / "build/linux-x86-release/third_party/SDL/libSDL3.a"
+    if not sdl3_lib.exists():
+        print(f"ERROR: {sdl3_lib} not found; run `make build-linux32` first.", file=sys.stderr)
+        return 2
     extra_libs = [str(vkd3d_lib)] if vkd3d_lib.exists() else []
+    extra_libs.append(str(sdl3_lib))
     link_flags_file = gen_dir / "lb1_link_flags.txt"
     section_flags = (
         [ln.strip() for ln in link_flags_file.read_text(encoding="utf-8").splitlines() if ln.strip()]

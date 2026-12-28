@@ -60,10 +60,10 @@ flowchart LR
 | `tools/link_bridge.py` | Audits `lb1` symbol tables (`tools/symbols/*.tsv`), generates VC8→Clang/GCC prelude, and synthesizes missing `.rdata`/`.data` definitions from a SHA-1-verified `LEGOBatman.exe` into `build/generated/`. |
 | `src/port/memory/` | 32-bit generational `HandleTable` (eliminates 64-bit host pointer truncation) and `NuArena` + `NuPtr32<T>` / `NuVariPtr32` (preserves exact 4-byte NuCore struct offsets and `.gsc`/`.ghg` pointer fixups on `x86_64` and `arm64-v8a`). |
 | `src/port/vfs/` | Case-insensitive Virtual Filesystem normalizing Windows `\` paths and drive prefixes, mounting retail media read-only and writing saves atomically to user storage. |
-| `src/port/win32/` | Exact 32-bit `MSG` / `XINPUT_STATE` ABI layouts, FIFO message queue (`PM_REMOVE`, filters, real `WndProc` dispatch), and gamepad deadzone/Nintendo layout mapping. |
+| `src/port/win32/` | Exact 32-bit `MSG` / `XINPUT_STATE` ABI layouts, FIFO message queue (`PM_REMOVE`, filters, real `WndProc` dispatch), SDL3-backed XInput/DirectInput and DirectSound shims, plus the Bink 1.x import bridge. |
 | `src/port/platform/` | `SDL3` host windowing, Vulkan surface setup, monotonic clock, input translation, and Android JNI bridge (`android_jni.cpp`). |
 | `src/port/audio/` | DirectSound 8 circular secondary buffer shim (`Lock`/`Unlock`, dB attenuation) feeding `SDL_AudioStream` alongside `libogg`/`libvorbis`. |
-| `src/port/video/` | Native Bink (`.BIK`) video decoder via FFmpeg (`libavformat`/`libavcodec`/`libswscale`), replacing proprietary `binkw32.dll`. |
+| `src/port/video/` | FFmpeg library-backed Bink (`.BIK`) decoding for the port core. The full Linux x86-32 game's Bink import bridge decodes video and audio through the host `ffmpeg` executable and SDL3 audio. |
 | `src/port/graphics/` | Graphics abstraction targeting `dxvk-native` (D3D9 → Vulkan 1.1) + `vkd3d-shader` (runtime HLSL SM1–3, replacing `d3dx9_35.dll`) and `1×` PPM P6 frame capture. |
 | `src/port/config/` | `PortOptions` A/B switches for M5 QoL features (resolution scale, Hor+ widescreen, touch overlay, gyro aim, Nintendo layout, FPS counter, skip cutscenes) — all **OFF by default for 1:1 parity**. |
 | `android/` | Gradle + CMake + Android NDK project targeting `arm64-v8a` (API 26+, Vulkan 1.1+). |
@@ -86,7 +86,7 @@ Both the **Steam PC** (2025-07-04 unpacked re-link, Steam App `21000`) and **GOG
 
 ### Prerequisites
 
-- **Linux**: `git`, `cmake >= 3.22`, `ninja`, `clang` / `clang++` (with `-m32` multilib for the 32-bit baseline), `python3`, `SDL3`, `FFmpeg` (`libavformat`, `libavcodec`, `libswscale`, `libavutil`), `Vulkan` headers.
+- **Linux**: `git`, `cmake >= 3.22`, `ninja`, `clang` / `clang++` (with `-m32` multilib for the 32-bit baseline), `python3`, `ffmpeg` on `PATH` for Bink cutscenes, FFmpeg development libraries (`libavformat`, `libavcodec`, `libswscale`, `libavutil`) for the x86_64 port core, and Vulkan headers. SDL3 is pinned as a source submodule and built statically.
 - **Android**: Android SDK + NDK (`r28+` / `r30+`), JDK 17+, Gradle.
 
 ### Clone
