@@ -39,6 +39,7 @@ import sys
 import time
 from dataclasses import dataclass
 
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_GE_PROTON_DIR = pathlib.Path.home() / ".config/heroic/tools/proton/GE-Proton-latest"
 DEFAULT_WINE = DEFAULT_GE_PROTON_DIR / "files/bin/wine"
 DEFAULT_PROTON = DEFAULT_GE_PROTON_DIR / "proton"
@@ -368,6 +369,28 @@ def capture_window_to_ppm(
     return int(tokens[0]), int(tokens[1])
 
 
+def read_ppm_dimensions(path: pathlib.Path) -> tuple[int, int]:
+    data = path.read_bytes()[:256]
+    idx = 0
+    tokens: list[bytes] = []
+    while len(tokens) < 4:
+        while idx < len(data) and data[idx] in b" \t\r\n":
+            idx += 1
+        if idx >= len(data):
+            raise RuntimeError(f"truncated PPM header: {path}")
+        if data[idx] == ord("#"):
+            while idx < len(data) and data[idx] != ord("\n"):
+                idx += 1
+            continue
+        start = idx
+        while idx < len(data) and data[idx] not in b" \t\r\n#":
+            idx += 1
+        tokens.append(data[start:idx])
+    if tokens[0] != b"P6" or tokens[3] != b"255":
+        raise RuntimeError(f"invalid P6 PPM header: {path}")
+    return int(tokens[1]), int(tokens[2])
+
+
 def save_png_preview(ppm_path: pathlib.Path) -> pathlib.Path | None:
     png_path = ppm_path.with_suffix(".png")
     try:
@@ -539,7 +562,7 @@ def main() -> int:
     parser.add_argument("--game", type=pathlib.Path, default=DEFAULT_GAME, help="Path to retail LEGOBatman.exe")
     parser.add_argument("--manifest", type=pathlib.Path, default=DEFAULT_MANIFEST, help="binary-manifest.json path")
     parser.add_argument("--out-dir", type=pathlib.Path, default=DEFAULT_OUT_DIR, help="Output directory for *.oracle.ppm")
-    parser.add_argument("--backend", choices=["auto", "import", "ffmpeg"], default="auto", help="X11 capture backend")
+    parser.add_argument("--backend", choices=["auto", "import", "ffmpeg", "d3d9"], default="auto", help="D3D9 backbuffer or X11 capture backend")
     parser.add_argument("--window-title", default="LEGO", help="Substring to match the game's X11 window title")
     parser.add_argument("--window-timeout", type=float, default=45.0, help="Seconds to wait for game window")
     parser.add_argument("--schedule", default="", help="Comma-separated NAME:SECONDS captures (e.g. S-01:5,S-02:11,S-03:18)")
@@ -566,7 +589,7 @@ def main() -> int:
 
     build_desc = verify_game_sha1(game_exe, args.manifest)
     runner_kind, runner_path = resolve_runner(args.mode, args.wine.expanduser(), args.proton.expanduser())
-    backend = resolve_capture_backend(args.backend)
+    backend = args.backend if args.backend == "d3d9" else resolve_capture_backend(args.backend)
     resize = parse_resize(args.resize)
 
     if args.schedule:
@@ -609,7 +632,43 @@ def main() -> int:
         print(f"[capture-wine] Seeded config : {cfg} ({args.width}x{args.height} windowed)")
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    if backend == "d3d9":
+        if runner_kind != "proton":
+            raise RuntimeError("D3D9 interception currently requires GE-Proton so the real DXVK DLL can be resolved safely")
+        if resize is not None:
+            raise RuntimeError("--resize is not supported by the D3D9 backbuffer backend; set --width/--height instead")
+        real_d3d9 = runner_path.parent / "files/lib/wine/dxvk/i386-windows/d3d9.dll"
+        if not real_d3d9.is_file():
+            raise FileNotFoundError(f"32-bit DXVK D3D9 DLL not found: {real_d3d9}")
+        proxy = ROOT / "build/generated/d3d9_capture_proxy.dll"
+        subprocess.run([sys.executable, str(ROOT / "tools/oracle/build_d3d9_capture_proxy.py"), "--out", str(proxy)], check=True)
+        wow_dir = prefix / "pfx/drive_c/windows/syswow64"
+        wow_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(proxy, wow_dir / "d3d9.dll")
+        env["WINEDLLOVERRIDES"] = "d3d9=n,b"
+        env["BAT_BRICKS_REAL_D3D9"] = "Z:" + str(real_d3d9).replace("/", "\\")
+        env["BAT_BRICKS_CAPTURE_DIR"] = "Z:" + str(out_dir).replace("/", "\\")
+        env["BAT_BRICKS_CAPTURE_SCHEDULE"] = ",".join(f"{name}:{seconds:g}" for name, seconds in schedule)
+        print(f"[capture-wine] D3D9 proxy   : {wow_dir / 'd3d9.dll'} -> {real_d3d9}")
+        # Proton refreshes its DXVK DLLs at every launch and overwrites app-local
+        # prefix copies. Launch with GE-Proton's own Wine binary after prefix setup
+        # so the capture proxy remains installed and forwards to the real DXVK DLL.
+        wine_bin = runner_path.parent / "files/bin/wine"
+        if not wine_bin.is_file():
+            raise FileNotFoundError(f"GE-Proton Wine binary not found: {wine_bin}")
+        runner_kind = "wine"
+        runner_path = wine_bin
+        env["WINEPREFIX"] = str(prefix / "pfx")
+        env["WINEARCH"] = "win64"
+        launch_cmd = [str(wine_bin), str(game_exe)]
     x11 = X11Helper(display)
+    if backend == "d3d9":
+        for scene, _ in schedule:
+            stale_frame = (out_dir / f"{scene}.oracle.ppm").resolve()
+            if stale_frame.parent != out_dir:
+                x11.close()
+                raise ValueError(f"D3D9 capture name must be a filename, got {scene!r}")
+            stale_frame.unlink(missing_ok=True)
     proc: subprocess.Popen[bytes] | None = None
     captured: list[pathlib.Path] = []
     try:
@@ -662,7 +721,17 @@ def main() -> int:
             # Refresh geometry in case the game resized/mode-switched after initial window creation.
             cur_win = x11.find_window(args.window_title) or win
             out_ppm = out_dir / f"{payload}.oracle.ppm"
-            cw, ch = capture_window_to_ppm(cur_win, out_ppm, backend, display, resize)
+            if backend == "d3d9":
+                deadline_capture = time.monotonic() + 30.0
+                while time.monotonic() < deadline_capture and not out_ppm.is_file():
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.05)
+                if not out_ppm.is_file():
+                    raise RuntimeError(f"D3D9 Present hook did not write {out_ppm.name}; check proxy load and schedule")
+                cw, ch = read_ppm_dimensions(out_ppm)
+            else:
+                cw, ch = capture_window_to_ppm(cur_win, out_ppm, backend, display, resize)
             captured.append(out_ppm)
             msg = f"[capture-wine] t={ts:5.1f}s captured {out_ppm.name} ({cw}x{ch})"
             if args.save_png:
